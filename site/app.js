@@ -646,11 +646,31 @@ function editCheat(g, cheats, i) {
   code.setAttribute('autocorrect', 'off');
   error.className = 'error';
   error.setAttribute('role', 'alert');
+  // Several at once: each starts with its name in brackets. They start off, and replace ones with the same name.
+  const many = async text => {
+    const next = [...cheats], added = [];
+    for (const part of text.split(/^(?=\[.+\]$)/m)) {
+      const [, title, body] = part.match(/^\[(.+)\]\n?([^]*)$/) || [];
+      if (!title) return error.textContent = '첫 줄에 [이름]을 넣어 주세요.';
+      const cheat = { name: title.trim().slice(0, 60), code: body.trim(), on: false }, at = next.findIndex(c => c.name === cheat.name);
+      at < 0 ? next.push(cheat) : next[at] = cheat;
+      added.push(cheat);
+    }
+    const result = await useCheats(next), wrong = added.find(c => result[next.indexOf(c)]);
+    if (wrong) {
+      useCheats(cheats);
+      return error.textContent = `'${wrong.name}'의 ${result[next.indexOf(wrong)]}번째 줄은 쓸 수 없는 코드예요.`;
+    }
+    try { await saveCheats(g, next); } catch { toast('저장하지 못했어요'); }
+    showCheats(g);
+    toast(`${added.length}개를 넣었어요. 쓸 것만 켜세요`);
+  };
   const save = async () => {
     const text = code.value.normalize('NFKC').split('\n').map(line => line.trim()).join('\n').trim();
     const blank = text.split('\n').findIndex(line => /^[\dA-F\s:]*[XYZ?]{2,}[\dA-FXYZ\s:?]*$/i.test(line)) + 1;
     if (!text) return error.textContent = '코드를 넣어 주세요.';
     if (blank) return error.textContent = `${blank}번째 줄의 X나 Y 자리에는 원하는 값을 넣어 주세요. 코드를 찾은 곳에 값 목록이 있을 거예요.`;
+    if (!old && /^\[.+\]$/m.test(text)) return many(text);
     const next = [...cheats];
     next[i] = { name: name.value.trim() || `치트 ${i + 1}`, code: text, on: old ? old.on : true };
     const bad = (await useCheats(next))[i];
@@ -662,7 +682,7 @@ function editCheat(g, cheats, i) {
     showCheats(g);
   };
   sheet(old ? '치트 수정' : '치트 추가', [
-    (isGba(g) ? '코드브레이커, 게임샤크, 액션 리플레이 코드를 그대로 붙여 넣으세요.' : 'DS 액션 리플레이 코드를 그대로 붙여 넣으세요.') + ' 마스터 코드가 따로 있으면 먼저 추가하세요.',
+    (isGba(g) ? '코드브레이커, 게임샤크, 액션 리플레이 코드를 그대로 붙여 넣으세요.' : 'DS 액션 리플레이 코드를 그대로 붙여 넣으세요.') + ' 마스터 코드가 따로 있으면 먼저 추가하세요.' + (old ? '' : ' [이름] 줄로 나누면 여러 개를 한 번에 넣을 수 있어요.'),
     name, code, error,
     { text: '저장', stay: true, run: save },
     old && { text: '삭제', danger: true, stay: true, run: () => removeCheat(g, cheats, i) },
