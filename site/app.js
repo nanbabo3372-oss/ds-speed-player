@@ -361,9 +361,21 @@ const contexts = [$('top'), $('bottom')].map(c => c.getContext('2d', { alpha: fa
 const send = (type, data, transfer) => worker?.postMessage({ type, ...data }, transfer || []);
 const ask = (type, data, transfer) => new Promise(ok => { waiting.set(++nextId, ok); send(type, { id: nextId, ...data }, transfer); });
 
+let meter, keeper;
+// iOS mutes web audio in silent mode, but not while the page also plays a media file.
+// So a silent one repeats during games. Like the rest, it must begin inside a tap.
+function keepSound() {
+  if (!keeper) {
+    keeper = new Audio(toneFile(0));
+    keeper.loop = keeper.playsInline = true;
+  }
+  if (keeper.paused) keeper.play().catch(() => {});
+}
+
 async function startAudio(port) {
   // Must begin inside a tap, or iOS keeps it silent
   try { navigator.audioSession.type = 'playback'; } catch {}
+  keepSound();
   if (!audio) {
     audio = new (window.AudioContext || window.webkitAudioContext)({ latencyHint: 'interactive' });
     audio.resume();
@@ -373,6 +385,8 @@ async function startAudio(port) {
     if (audio !== made) throw new Error('replaced');
     volume = audio.createGain();
     volume.gain.value = pref('volume', 1);
+    meter = audio.createAnalyser();
+    volume.connect(meter);
     volume.connect(audio.destination);
   }
   audio.resume();
@@ -389,6 +403,7 @@ function healAudio() {
   if (!game || !worker || document.hidden || editing || $('sheet').open || Date.now() - healing < 2000) return;
   healing = Date.now();
   if (audio && audio.state !== 'running') audio.resume().catch(() => {});
+  keepSound();
   const checked = audio, time = audio?.currentTime;
   setTimeout(() => {
     if (checked && (audio !== checked || checked.currentTime !== time) || !game || document.hidden) return;
@@ -446,7 +461,7 @@ async function play(g, fromCloud) {
         { text: '파일 고르기', run: () => $('add').click() }, { text: '닫기' }]);
     }
     if (game !== g) return;
-    worker = new Worker('worker.js?v=4');
+    worker = new Worker('worker.js?v=5');
     worker.onmessage = e => { if (game === g) receive(e); };
     worker.onerror = e => crash(e.message || '에뮬레이터를 불러오지 못했어요');
     send('start', { rom, name: g.name, save, port: pipe.port2 }, [pipe.port2, rom.buffer]);
@@ -508,6 +523,7 @@ function stop() {
   worker = game = null;
   waiting.clear();
   audioNode?.disconnect();
+  keeper?.pause();
   wake?.release().catch(() => {});
   wake = null;
   held.clear();
@@ -545,7 +561,7 @@ function layout() {
   arrange();
 }
 
-const resume = () => { if (game && !document.hidden && !editing && !$('sheet').open) { send('resume'); audio?.resume(); } };
+const resume = () => { if (game && !document.hidden && !editing && !$('sheet').open) { send('resume'); audio?.resume(); keepSound(); } };
 $('sheet').addEventListener('close', resume);
 $('exit').onclick = () => { send('pause'); sheet('게임을 나갈까요?', ['게임 안에서 저장하지 않은 진행은 사라져요.', { text: '나가기', danger: true, run: leave }, { text: '계속하기' }]); };
 
@@ -569,10 +585,60 @@ $('menu').onclick = async () => {
     !isGba(g) && toggle('화면 배치', 'layout', [['stack', '위아래'], ['side', '나란히'], ['touch', '아래 화면 크게']], pref('layout', 'stack')),
     toggle('화면 느낌', 'sharp', [[true, '선명하게'], [false, '부드럽게']], pref('sharp', true)),
     toggle('화면 버튼', 'pad', [[true, '보이기'], [false, '숨기기 (게임패드용)']], pref('pad', true)),
+    { text: '소리 점검', stay: true, run: checkSound },
     { text: '세이브 내보내기', run: () => exportSave(g) },
     { text: '계속하기' }]);
   skin();
 };
+
+// ---- Sound check: plays a test tone both ways, so it's clear which one the device lets through ----
+function toneFile(loudness) {
+  // One second at 440Hz as a WAV file
+  const n = 22050, view = new DataView(new ArrayBuffer(44 + n * 2));
+  const text = (at, t) => [...t].forEach((c, i) => view.setUint8(at + i, c.charCodeAt(0)));
+  text(0, 'RIFF'); view.setUint32(4, 36 + n * 2, true); text(8, 'WAVEfmt '); view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true); view.setUint16(22, 1, true); view.setUint32(24, n, true); view.setUint32(28, n * 2, true);
+  view.setUint16(32, 2, true); view.setUint16(34, 16, true); text(36, 'data'); view.setUint32(40, n * 2, true);
+  for (let i = 0; i < n; i++) view.setInt16(44 + i * 2, Math.sin(i / n * 440 * 2 * Math.PI) * loudness * Math.min(1, i / 500, (n - i) / 500), true);
+  return URL.createObjectURL(new Blob([view.buffer], { type: 'audio/wav' }));
+}
+
+function checkSound() {
+  const info = document.createElement('p'), g = game;
+  sheet('소리 점검', [
+    '차례로 눌러서 "삐" 소리가 들리는지 확인해 보세요.',
+    { text: '1번 소리 듣기', stay: true, run: () => {
+      if (!audio) return toast('1번 소리를 켤 수 없어요');
+      audio.resume().catch(() => {});
+      const tone = audio.createOscillator(), level = audio.createGain();
+      level.gain.value = 0.25;
+      tone.connect(level).connect(audio.destination);
+      tone.start();
+      tone.stop(audio.currentTime + 1);
+    } },
+    { text: '2번 소리 듣기', stay: true, run: () => {
+      const url = toneFile(9000), tone = new Audio(url);
+      tone.onended = () => URL.revokeObjectURL(url);
+      tone.play().catch(e => toast('2번 소리를 켤 수 없어요: ' + e.name));
+    } },
+    info,
+    { text: '닫기' }]);
+  const show = async () => {
+    const before = audio?.currentTime;
+    await new Promise(ok => setTimeout(ok, 500));
+    if (!info.isConnected || !$('sheet').open || game !== g) return;
+    info.textContent = `상태: ${audio ? audio.state : '없음'} · ${audio && audio.currentTime > before ? '재생 중' : '멈춤'} · ${audioNode ? '연결됨' : '연결 안 됨'} · 게임 소리 ${Math.round(loudest * 100)} · 음량 ${Math.round(pref('volume', 1) * 100)} · 보조 ${keeper && !keeper.paused ? '켜짐' : '꺼짐'}`;
+    show();
+  };
+  show();
+}
+let loudest = 0; // Of what the game has played recently
+setInterval(() => {
+  if (!game || !meter || $('sheet').open) return;
+  const wave = new Float32Array(meter.fftSize);
+  meter.getFloatTimeDomainData(wave);
+  loudest = wave.reduce((most, v) => Math.max(most, Math.abs(v)), loudest * 0.95);
+}, 250);
 
 // ---- Save states: three slots per game -----------------------------------------------------
 function picture() {
@@ -711,7 +777,7 @@ layout();
 
 on(document, 'visibilitychange', () => {
   if (!game) return;
-  if (document.hidden) { send('pause'); audio?.suspend(); }
+  if (document.hidden) { send('pause'); audio?.suspend(); keeper?.pause(); }
   else if (!$('sheet').open) resume();
 });
 on(window, 'pagehide', () => send('pause'));
