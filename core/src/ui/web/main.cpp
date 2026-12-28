@@ -85,6 +85,9 @@ API void emu_speed(int value) {
     pending.clear();
 }
 
+// Set how many frames go undrawn between drawn ones; changing the speed resets it
+API void emu_skip(int value) { Settings::frameskip = value; }
+
 API void emu_frame() {
     uint32_t start = core->frameCount;
     while (core->frameCount == start) core->runCore();

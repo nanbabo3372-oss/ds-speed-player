@@ -303,7 +303,7 @@ void Memory::updateMap9(uint32_t start, uint32_t end, bool tcm) {
         updateMap9(start, end, true);
 
     // Update the ARM9 opcode pointer in case it was remapped
-    core->interpreter[0].getOpcode16();
+    core->interpreter[0].remapPc();
 }
 
 void Memory::updateMap7(uint32_t start, uint32_t end) {
@@ -417,7 +417,7 @@ void Memory::updateMap7(uint32_t start, uint32_t end) {
     }
 
     // Update the ARM7 opcode pointer in case it was remapped
-    core->interpreter[1].getOpcode16();
+    core->interpreter[1].remapPc();
 }
 
 void Memory::updateVram() {

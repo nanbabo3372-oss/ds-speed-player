@@ -17,15 +17,29 @@
     along with NooDS. If not, see <https://www.gnu.org/licenses/>.
 */
 
+#include <cstring>
 #include "../core.h"
 
 Interpreter::Interpreter(Core *core, bool arm7): core(core), arm7(arm7) {
-    // Initialize the registers for user mode
+    // Initialize the memory maps, and the registers for user mode
+    readMap = arm7 ? core->memory.readMap7 : core->memory.readMap9A;
+    writeMap = arm7 ? core->memory.writeMap7 : core->memory.writeMap9A;
     for (int i = 0; i < 32; i++)
-        registers[i] = &registersUsr[i & 0xF];
+        regPtrs[i] = registers[i & 0xF];
+    bank = &registersUsr[8];
 }
 
 void Interpreter::saveState(FILE *file) {
+    // Rebuild the pipeline and write active registers back to their banks
+    int size = (cpsr & BIT(5)) ? 2 : 4;
+    uint32_t pipeline[] = { readOpcode(registers.r[15] - size, size), readOpcode(registers.r[15], size) };
+    for (int i = 0; i < 16; i++) {
+        if (i < 8 || i == 15)
+            registersUsr[i] = registers.r[i];
+        else
+            (i < bankStart ? registersUsr[i] : bank[i - bankStart]) = registers.r[i];
+    }
+
     // Write state data to the file
     fwrite(pipeline, 4, sizeof(pipeline) / 4, file);
     fwrite(registersUsr, 4, sizeof(registersUsr) / 4, file);
@@ -50,7 +64,8 @@ void Interpreter::saveState(FILE *file) {
 }
 
 void Interpreter::loadState(FILE *file) {
-    // Read state data from the file
+    // Read state data from the file; the pipeline isn't used directly
+    uint32_t pipeline[2];
     fread(pipeline, 4, sizeof(pipeline) / 4, file);
     fread(registersUsr, 4, sizeof(registersUsr) / 4, file);
     fread(registersFiq, 4, sizeof(registersFiq) / 4, file);
@@ -72,7 +87,10 @@ void Interpreter::loadState(FILE *file) {
     fread(&irf, sizeof(irf), 1, file);
     fread(&postFlg, sizeof(postFlg), 1, file);
 
-    // Update mapped registers
+    // Load the user registers and switch to the current bank
+    memcpy(registers.r, registersUsr, sizeof(registersUsr));
+    bank = &registersUsr[8];
+    bankStart = 8;
     swapRegisters(cpsr);
     pcData = nullptr;
 }
@@ -80,7 +98,7 @@ void Interpreter::loadState(FILE *file) {
 void Interpreter::init() {
     // Prepare to boot the BIOS
     setCpsr(0x000000D3); // Supervisor, interrupts off
-    registersUsr[15] = arm7 ? 0x00000000 : 0xFFFF0000;
+    registers.r[15] = arm7 ? 0x00000000 : 0xFFFF0000;
     flushPipeline();
 
     // Reset the I/O registers
@@ -92,10 +110,10 @@ void Interpreter::init() {
 void Interpreter::directBoot() {
     // Prepare to directly boot a ROM
     setCpsr(0x000000DF); // System, interrupts off
-    registersUsr[15] = core->gbaMode ? 0x8000000 : entryAddr;
-    registersUsr[14] = registersUsr[15];
-    registersUsr[12] = registersUsr[15];
-    registersUsr[13] = arm7 ? (core->gbaMode ? 0x3007F00 : 0x380FD80) : 0x3002F7C;
+    registers.r[15] = core->gbaMode ? 0x8000000 : entryAddr;
+    registers.r[14] = registers.r[15];
+    registers.r[12] = registers.r[15];
+    registers.r[13] = arm7 ? (core->gbaMode ? 0x3007F00 : 0x380FD80) : 0x3002F7C;
     registersIrq[0] = arm7 ? (core->gbaMode ? 0x3007FA0 : 0x380FF80) : 0x3003F80;
     registersSvc[0] = arm7 ? (core->gbaMode ? 0x3007FE0 : 0x380FFC0) : 0x3003FC0;
     flushPipeline();
@@ -110,11 +128,7 @@ void Interpreter::runCoreNone(Core &core) {
     // Run the core with no active CPUs
     while (core.running.exchange(true)) {
         // Jump to the next task and run all that are scheduled now
-        core.globalCycles = core.events[0].cycles;
-        while (core.events[0].cycles <= core.globalCycles) {
-            core.tasks[core.events[0].task]();
-            core.events.erase(core.events.begin());
-        }
+        core.runEvents();
     }
 }
 
@@ -127,15 +141,13 @@ template <bool _arm7, int shift> void Interpreter::runCoreSingle(Core &core) {
     while (core.running.exchange(true)) {
         // Run a CPU until the next scheduled task
         core.globalCycles = std::max(core.globalCycles, arm.cycles);
-        while (core.events[0].cycles > arm.cycles)
-            arm.cycles = (core.globalCycles += arm.runOpcode() << shift);
+        if (core.nextCycles > arm.cycles) {
+            arm.runBurst<_arm7, shift>(0xFFFFFFFF);
+            arm.cycles = core.globalCycles;
+        }
 
         // Jump to the next task and run all that are scheduled now
-        core.globalCycles = core.events[0].cycles;
-        while (core.events[0].cycles <= core.globalCycles) {
-            core.tasks[core.events[0].task]();
-            core.events.erase(core.events.begin());
-        }
+        core.runEvents();
     }
 }
 
@@ -145,20 +157,26 @@ void Interpreter::runCoreNds(Core &core) {
     Interpreter &arm7 = core.interpreter[1];
     while (core.running.exchange(true)) {
         // Run the ARM9 and half-speed ARM7 until the next scheduled task
-        while (core.events[0].cycles > core.globalCycles) {
-            if (core.globalCycles >= arm9.cycles)
-                arm9.cycles = core.globalCycles + arm9.runOpcode();
-            if (core.globalCycles >= arm7.cycles)
-                arm7.cycles = core.globalCycles + (arm7.runOpcode() << 1);
-            core.globalCycles = std::min<uint32_t>(arm9.cycles, arm7.cycles);
+        while (core.nextCycles > core.globalCycles) {
+            // If only one of them is due, let it run by itself until the other one is
+            uint32_t now = core.globalCycles;
+            if (now >= arm9.cycles && now >= arm7.cycles) {
+                arm9.cycles = now + arm9.runOpcode();
+                arm7.cycles = now + (arm7.runOpcode() << 1);
+            }
+            else if (now >= arm9.cycles) {
+                arm9.runBurst<false, 0>(arm7.cycles);
+                arm9.cycles = core.globalCycles;
+            }
+            else if (now >= arm7.cycles) {
+                arm7.runBurst<true, 1>(arm9.cycles);
+                arm7.cycles = core.globalCycles;
+            }
+            core.globalCycles = std::max(now, std::min<uint32_t>(arm9.cycles, arm7.cycles));
         }
 
         // Jump to the next task and run all that are scheduled now
-        core.globalCycles = core.events[0].cycles;
-        while (core.events[0].cycles <= core.globalCycles) {
-            core.tasks[core.events[0].task]();
-            core.events.erase(core.events.begin());
-        }
+        core.runEvents();
     }
 }
 
@@ -168,7 +186,7 @@ void Interpreter::runCoreDsi(Core &core) {
     Interpreter &arm7 = core.interpreter[1];
     while (core.running.exchange(true)) {
         // Run both CPUs until the next scheduled task
-        while (core.events[0].cycles > core.globalCycles) {
+        while (core.nextCycles > core.globalCycles) {
             // Run the ARM9 twice as fast as usual
             if (core.globalCycles >= arm9.cycles) {
                 int cycles = arm9.runOpcode() + arm9.dsiCycle;
@@ -183,54 +201,62 @@ void Interpreter::runCoreDsi(Core &core) {
         }
 
         // Jump to the next task and run all that are scheduled now
-        core.globalCycles = core.events[0].cycles;
-        while (core.events[0].cycles <= core.globalCycles) {
-            core.tasks[core.events[0].task]();
-            core.events.erase(core.events.begin());
-        }
+        core.runEvents();
     }
 }
 
-FORCE_INLINE int Interpreter::runOpcode() {
-    // Push the next opcode through the pipeline
-    uint32_t opcode = pipeline[0];
-    pipeline[0] = pipeline[1];
-
-    // Execute an instruction
+int Interpreter::runOpcode() {
+    // Execute an instruction, with the program counter one opcode ahead of it as if pipelined
+    // Opcodes come straight from memory unless one of the two is on another page or isn't mapped
     if (cpsr & BIT(5)) { // THUMB mode
-        // Increment the program counter and fill the pipeline from pointer or fallback
-        pipeline[1] = (((*registers[15] += 2) & 0xFFE) && pcData) ? U8TO16(pcData += 2, 0) : getOpcode16();
-
-        // Execute a THUMB instruction
-        return (this->*thumbInstrs[(opcode >> 6) & 0x3FF])(opcode);
+        uint32_t opcode, pc = (registers.r[15] += 2);
+        if ((pc & 0xFFC) && pcData) {
+            opcode = U8TO16(pcData - 2, 0);
+            pcData += 2;
+        }
+        else {
+            opcode = fetchSlow(2);
+        }
+        return thumbInstrs[(opcode >> 6) & 0x3FF](this, opcode);
     }
     else { // ARM mode
-        // Increment the program counter and fill the pipeline from pointer or fallback
-        pipeline[1] = (((*registers[15] += 4) & 0xFFC) && pcData) ? U8TO32(pcData += 4, 0) : getOpcode32();
-
-        // Execute an ARM instruction based on its condition
-        switch (condition[((opcode >> 24) & 0xF0) | (cpsr >> 28)]) {
-            case 0: return 1; // False
-            case 2: return handleReserved(opcode); // Reserved
-            default: return (this->*armInstrs[((opcode >> 16) & 0xFF0) | ((opcode >> 4) & 0xF)])(opcode);
+        uint32_t opcode, pc = (registers.r[15] += 4);
+        if ((pc & 0xFF8) && pcData) {
+            opcode = U8TO32(pcData - 4, 0);
+            pcData += 4;
         }
+        else {
+            opcode = fetchSlow(4);
+        }
+
+        // Check the condition, skipping the lookup for opcodes that always run
+        if ((opcode >> 28) != 0xE) {
+            uint8_t result = condition[((opcode >> 24) & 0xF0) | (cpsr >> 28)];
+            if (result == 0) return 1; // False
+            if (result == 2) return handleReserved(opcode); // Reserved
+        }
+        return armInstrs[((opcode >> 16) & 0xFF0) | ((opcode >> 4) & 0xF)](this, opcode);
     }
 }
 
-uint16_t Interpreter::getOpcode16() {
-    // Set the opcode pointer or fall back to a regular 16-bit opcode read
-    if (!(pcData = (arm7 ? core->memory.readMap7 : core->memory.readMap9A)[*registers[15] >> 12]))
-        return core->memory.read<uint16_t>(arm7, *registers[15]);
-    pcData += (*registers[15] & 0xFFE);
-    return U8TO16(pcData, 0);
+uint32_t Interpreter::readOpcode(uint32_t address, int size) {
+    // Read an opcode from any address
+    if (size == 2) return core->memory.read<uint16_t>(arm7, address);
+    return core->memory.read<uint32_t>(arm7, address);
 }
 
-uint32_t Interpreter::getOpcode32() {
-    // Set the opcode pointer or fall back to a regular 32-bit opcode read
-    if (!(pcData = (arm7 ? core->memory.readMap7 : core->memory.readMap9A)[*registers[15] >> 12]))
-        return core->memory.read<uint32_t>(arm7, *registers[15]);
-    pcData += (*registers[15] & 0xFFC);
-    return U8TO32(pcData, 0);
+void Interpreter::remapPc() {
+    // Update the opcode pointer after a memory map change
+    if ((pcData = readMap[registers.r[15] >> 12]))
+        pcData += registers.r[15] & 0xFFE;
+}
+
+uint32_t Interpreter::fetchSlow(int size) {
+    // Read the opcode to execute, and update the pointer to the one at the program counter
+    uint32_t pc = registers.r[15];
+    if ((pcData = readMap[pc >> 12]))
+        pcData += pc & (0x1000 - size);
+    return readOpcode(pc - size * 2, size);
 }
 
 void Interpreter::halt(int bit) {
@@ -276,7 +302,7 @@ void Interpreter::interrupt() {
 int Interpreter::exception(uint8_t vector) {
     // Forward the call to HLE BIOS if enabled, unless on ARM9 with the exception address changed
     if (bios && (arm7 || core->cp15.exceptionAddr))
-        return bios->execute(vector, registers);
+        return bios->execute(vector, regPtrs);
 
     // Switch the CPU mode, save the return address, and jump to the exception vector
     static const uint8_t modes[] = { 0x13, 0x1B, 0x13, 0x17, 0x17, 0x13, 0x12, 0x11 };
@@ -288,92 +314,45 @@ int Interpreter::exception(uint8_t vector) {
 }
 
 void Interpreter::flushPipeline() {
-    // Adjust the program counter and refill the pipeline after a jump
-    if (cpsr & BIT(5)) { // THUMB mode
-        *registers[15] = (*registers[15] & ~0x1) + 2;
-        pipeline[0] = core->memory.read<uint16_t>(arm7, *registers[15] - 2);
-        pipeline[1] = getOpcode16();
-    }
-    else { // ARM mode
-        *registers[15] = (*registers[15] & ~0x3) + 4;
-        pipeline[0] = core->memory.read<uint32_t>(arm7, *registers[15] - 4);
-        pipeline[1] = getOpcode32();
+    // Adjust the program counter and update its opcode pointer after a jump
+    int size = (cpsr & BIT(5)) ? 2 : 4;
+    uint32_t pc = registers.r[15] = (registers.r[15] & -size) + size;
+    if ((pcData = readMap[pc >> 12]))
+        pcData += pc & (0x1000 - size);
+}
+
+void Interpreter::setBank(uint32_t *data, int start) {
+    // Store the current banked registers and load new ones
+    // The last two are always banked together, and R8-R12 only change in FIQ mode
+    if (data == bank) return;
+    for (int i = 8; i < 15; i++)
+        (i < bankStart ? registersUsr[i] : bank[i - bankStart]) = registers.r[i];
+    bank = data;
+    bankStart = start;
+    for (int i = 8; i < 15; i++) {
+        registers.r[i] = (i < start ? registersUsr[i] : data[i - start]);
+        regPtrs[16 + i] = (i < start || data == &registersUsr[8]) ? registers[i] : &registersUsr[i];
     }
 }
 
 void Interpreter::swapRegisters(uint32_t value) {
     // Swap banked registers based on a CPU mode value
     switch (value & 0x1F) {
-    case 0x10: // User
-    case 0x1F: // System
-        registers[8] = &registersUsr[8];
-        registers[9] = &registersUsr[9];
-        registers[10] = &registersUsr[10];
-        registers[11] = &registersUsr[11];
-        registers[12] = &registersUsr[12];
-        registers[13] = &registersUsr[13];
-        registers[14] = &registersUsr[14];
-        spsr = nullptr;
-        break;
+        case 0x10: // User
+        case 0x1F: // System
+            setBank(&registersUsr[8], 8);
+            spsr = nullptr;
+            break;
 
-    case 0x11: // FIQ
-        registers[8] = &registersFiq[0];
-        registers[9] = &registersFiq[1];
-        registers[10] = &registersFiq[2];
-        registers[11] = &registersFiq[3];
-        registers[12] = &registersFiq[4];
-        registers[13] = &registersFiq[5];
-        registers[14] = &registersFiq[6];
-        spsr = &spsrFiq;
-        break;
+        case 0x11: setBank(registersFiq, 8); spsr = &spsrFiq; break; // FIQ
+        case 0x12: setBank(registersIrq, 13); spsr = &spsrIrq; break; // IRQ
+        case 0x13: setBank(registersSvc, 13); spsr = &spsrSvc; break; // Supervisor
+        case 0x17: setBank(registersAbt, 13); spsr = &spsrAbt; break; // Abort
+        case 0x1B: setBank(registersUnd, 13); spsr = &spsrUnd; break; // Undefined
 
-    case 0x12: // IRQ
-        registers[8] = &registersUsr[8];
-        registers[9] = &registersUsr[9];
-        registers[10] = &registersUsr[10];
-        registers[11] = &registersUsr[11];
-        registers[12] = &registersUsr[12];
-        registers[13] = &registersIrq[0];
-        registers[14] = &registersIrq[1];
-        spsr = &spsrIrq;
-        break;
-
-    case 0x13: // Supervisor
-        registers[8] = &registersUsr[8];
-        registers[9] = &registersUsr[9];
-        registers[10] = &registersUsr[10];
-        registers[11] = &registersUsr[11];
-        registers[12] = &registersUsr[12];
-        registers[13] = &registersSvc[0];
-        registers[14] = &registersSvc[1];
-        spsr = &spsrSvc;
-        break;
-
-    case 0x17: // Abort
-        registers[8] = &registersUsr[8];
-        registers[9] = &registersUsr[9];
-        registers[10] = &registersUsr[10];
-        registers[11] = &registersUsr[11];
-        registers[12] = &registersUsr[12];
-        registers[13] = &registersAbt[0];
-        registers[14] = &registersAbt[1];
-        spsr = &spsrAbt;
-        break;
-
-    case 0x1B: // Undefined
-        registers[8] = &registersUsr[8];
-        registers[9] = &registersUsr[9];
-        registers[10] = &registersUsr[10];
-        registers[11] = &registersUsr[11];
-        registers[12] = &registersUsr[12];
-        registers[13] = &registersUnd[0];
-        registers[14] = &registersUnd[1];
-        spsr = &spsrUnd;
-        break;
-
-    default:
-        LOG_CRIT("Unknown ARM%d CPU mode: 0x%X\n", arm7 ? 7 : 9, value & 0x1F);
-        break;
+        default:
+            LOG_CRIT("Unknown ARM%d CPU mode: 0x%X\n", arm7 ? 7 : 9, value & 0x1F);
+            break;
     }
 }
 
@@ -402,7 +381,7 @@ int Interpreter::handleReserved(uint32_t opcode) {
 
     // If a DLDI function was jumped to, HLE it and return
     if (core->dldi.isPatched()) {
-        uint32_t **r = registers;
+        uint32_t **r = regPtrs;
         switch (opcode) {
             case DLDI_START: *r[0] = core->dldi.startup(); break;
             case DLDI_INSERT: *r[0] = core->dldi.isInserted(); break;

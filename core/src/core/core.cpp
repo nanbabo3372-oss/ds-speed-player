@@ -333,6 +333,7 @@ void Core::loadState(FILE *file) {
         fread(&event, sizeof(event), 1, file);
         events.push_back(event);
     }
+    nextCycles = events[0].cycles;
 
     // Update the run function pointer
     updateRun();
@@ -370,6 +371,17 @@ void Core::schedule(SchedTask task, uint32_t cycles) {
     SchedEvent event(task, globalCycles + cycles);
     auto it = std::upper_bound(events.cbegin(), events.cend(), event);
     events.insert(it, event);
+    nextCycles = events[0].cycles;
+}
+
+void Core::runEvents() {
+    // Jump to the next task and run all that are scheduled now
+    globalCycles = events[0].cycles;
+    while (events[0].cycles <= globalCycles) {
+        tasks[events[0].task]();
+        events.erase(events.begin());
+    }
+    nextCycles = events[0].cycles;
 }
 
 void Core::enterGbaMode() {

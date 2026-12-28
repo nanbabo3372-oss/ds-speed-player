@@ -4,7 +4,7 @@ importScripts('noods.js');
 const FPS = 59.8261, RATE = 32728.5; // DS frame rate and audio rate
 const SAVE = '/data/saves/game.sav', STATE = '/data/states/game.noo';
 let m, audioPort, running = false, speed = 1, last = 0, debt = 0, audioDebt = 0;
-let frames = 0, statTime = 0, saveTime = 0, timer = 0;
+let frames = 0, busy = 0, skip = 0, statTime = 0, saveTime = 0, timer = 0;
 const spare = [];
 const again = new MessageChannel(); // Continues without the browser's minimum timer delay
 again.port1.onmessage = loop;
@@ -54,8 +54,12 @@ function loop() {
     }
     sendAudio();
     sendVideo();
+    busy += performance.now() - now;
     if (now - statTime >= 1000) {
-      postMessage({ type: 'stats', speed: frames / FPS / ((now - statTime) / 1000), sound: m._emu_sound_mode(), driver: m._emu_has_driver() });
+      const actual = frames / FPS / ((now - statTime) / 1000);
+      adjustSkip(actual, busy / (now - statTime));
+      busy = 0;
+      postMessage({ type: 'stats', speed: actual, sound: m._emu_sound_mode(), driver: m._emu_has_driver() });
       frames = 0;
       statTime = now;
     }
@@ -68,11 +72,20 @@ function loop() {
   }
 }
 
+// Draw fewer frames when the chosen speed can't be reached, and go back once there's plenty of time to spare
+function adjustSkip(actual, load) {
+  const normal = speed - 1, reduced = speed * 2 - 1;
+  let next = skip;
+  if (speed > 1 && actual < speed * 0.96) next = reduced;
+  else if (load < 0.6) next = normal;
+  if (next !== skip) m._emu_skip(skip = next);
+}
+
 function resume() {
   if (running || !m) return;
   running = true;
   last = statTime = saveTime = performance.now();
-  debt = audioDebt = frames = 0;
+  debt = audioDebt = frames = busy = 0;
   loop();
 }
 
@@ -99,7 +112,13 @@ const handlers = {
       postMessage({ type: 'crash', text: String(error?.message || error) });
     }
   },
-  speed({ value }) { speed = value; m?._emu_speed(value); debt = 0; },
+  speed({ value }) {
+    speed = value;
+    skip = value - 1;
+    m?._emu_speed(value);
+    debt = frames = busy = 0;
+    statTime = performance.now();
+  },
   key({ key, down }) { m?._emu_key(key, down); },
   touch({ x, y, down }) { m?._emu_touch(x, y, down); },
   recycle({ buf }) { if (spare.length < 3) spare.push(buf); },

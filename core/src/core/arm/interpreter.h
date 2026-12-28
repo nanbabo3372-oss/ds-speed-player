@@ -44,16 +44,15 @@ public:
     static void runCoreNds(Core &core);
     static void runCoreDsi(Core &core);
 
-    uint16_t getOpcode16();
-    uint32_t getOpcode32();
-
     void halt(int bit);
     void unhalt(int bit);
     void sendInterrupt(int bit);
     void interrupt();
 
+    void remapPc();
+
     bool isThumb() { return cpsr & BIT(5); }
-    uint32_t getPC() { return *registers[15]; }
+    uint32_t getPC() { return registers.r[15]; }
     int handleHleIrq();
 
     uint8_t readIme() { return ime; }
@@ -70,10 +69,22 @@ private:
     Core *core;
     bool arm7;
 
+    // Memory maps for this CPU, and a pointer to the opcode at the program counter
+    uint8_t **readMap = nullptr;
+    uint8_t **writeMap = nullptr;
     uint8_t *pcData = nullptr;
-    uint32_t pipeline[2] = {};
 
-    uint32_t *registers[32] = {};
+    // Active registers, stored directly for speed; banked values are swapped in and out on mode changes
+    struct Registers {
+        uint32_t r[16] = {};
+        FORCE_INLINE uint32_t *operator[](int i) { return &r[i]; }
+    } registers;
+
+    // Pointers to the active registers, followed by the user registers
+    uint32_t *regPtrs[32] = {};
+    uint32_t *bank = nullptr;
+    int bankStart = 8;
+
     uint32_t registersUsr[16] = {};
     uint32_t registersFiq[7] = {};
     uint32_t registersSvc[2] = {};
@@ -91,13 +102,27 @@ private:
     uint64_t ie = 0, irf = 0;
     uint8_t postFlg = 0;
 
-    static int (Interpreter::*armInstrs[0x1000])(uint32_t);
-    static int (Interpreter::*thumbInstrs[0x400])(uint16_t);
+    static int (*const armInstrs[0x1000])(Interpreter*, uint32_t);
+    static int (*const thumbInstrs[0x400])(Interpreter*, uint32_t);
 
     static const uint8_t condition[0x100];
     static const uint8_t bitCount[0x100];
 
+    template <int (Interpreter::*func)(uint32_t)> static int runArm(Interpreter *cpu, uint32_t opcode) {
+        return (cpu->*func)(opcode);
+    }
+    template <int (Interpreter::*func)(uint16_t)> static int runThumb(Interpreter *cpu, uint32_t opcode) {
+        return (cpu->*func)(opcode);
+    }
+
+    template <typename T> T read(uint32_t address);
+    template <typename T> void write(uint32_t address, T value);
+
     int runOpcode();
+    template <bool _arm7, int shift> void runBurst(uint32_t end);
+    uint32_t fetchSlow(int size);
+    uint32_t readOpcode(uint32_t address, int size);
+    void setBank(uint32_t *data, int start);
     int exception(uint8_t vector);
     void flushPipeline();
     void swapRegisters(uint32_t value);

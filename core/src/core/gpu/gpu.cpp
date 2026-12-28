@@ -188,8 +188,15 @@ bool Gpu::getFrame(uint32_t *out, bool gbaCrop) {
         }
         else {
             // Draw to a native resolution buffer
-            for (int i = 0; i < 256 * 192 * 2; i++)
-                out[i] = rgb6ToRgb8(buffers.framebuffer[i]);
+            // This gives the same result as the regular conversion, but can process many pixels at once
+            const uint32_t *in = buffers.framebuffer;
+            for (int i = 0; i < 256 * 192 * 2; i++) {
+                uint32_t r = in[i] & 0x3F, g = (in[i] >> 6) & 0x3F, b = (in[i] >> 12) & 0x3F;
+                r = r * 4 + (r * 49 >> 10);
+                g = g * 4 + (g * 49 >> 10);
+                b = b * 4 + (b * 49 >> 10);
+                out[i] = 0xFF000000 | (b << 16) | (g << 8) | r;
+            }
         }
     }
 

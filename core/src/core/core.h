@@ -155,6 +155,8 @@ public:
     std::vector<SchedEvent> events;
     std::function<void()> tasks[MAX_TASKS];
     uint32_t globalCycles = 0;
+    uint32_t nextCycles = 0; // Always matches the first scheduled event
+    void runEvents();
 
     Core(std::string ndsRom = "", std::string gbaRom = "", int id = 0, int ndsRomFd = -1, int gbaRomFd = -1,
         int ndsSaveFd = -1, int gbaSaveFd = -1, int ndsStateFd = -1, int gbaStateFd = -1, int ndsCheatFd = -1);
