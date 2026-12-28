@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>DS 배속 플레이어</title>
+<meta name="claude:search" content="아이패드 브라우저에서 돌아가는 닌텐도 DS 에뮬레이터. 자기 게임 파일을 넣고 터치 버튼으로 플레이하며, 2·3·4배속으로 돌려도 배경음악은 원래 속도로 들린다. 흰색 DS 본체처럼 생긴 화면에 위아래 스크린과 버튼이 있다. Nintendo DS emulator with fast-forward and normal-speed music.">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="DS 배속">
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main id="home">
+  <header>
+    <h1>DS 배속 플레이어</h1>
+    <p>게임은 4배속까지, 음악은 원래 속도로.</p>
+  </header>
+  <section id="games" aria-label="내 게임"></section>
+  <p id="empty">아직 게임이 없어요. 직접 백업한 <b>.nds</b> 파일을 넣으면 이 기기에만 저장돼요.</p>
+  <button id="add" class="main">게임 파일 넣기</button>
+  <p class="small">세이브는 이 브라우저 안에 저장돼요. 브라우저 데이터를 지우면 함께 사라지니, 중요한 세이브는 메뉴에서 내보내 두세요.</p>
+  <p class="small">오픈소스 에뮬레이터 <a href="https://github.com/Hydr8gon/NooDS">NooDS</a>(GPLv3)를 고쳐서 만들었어요. 게임은 들어 있지 않아요.</p>
+</main>
+
+<main id="play" hidden>
+  <nav>
+    <button id="exit">나가기</button>
+    <div id="speeds" role="group" aria-label="배속">
+      <button data-speed="1">1배</button><button data-speed="2">2배</button><button data-speed="3">3배</button><button data-speed="4">4배</button>
+    </div>
+    <output id="stat"></output>
+    <button id="menu">메뉴</button>
+  </nav>
+  <div id="stage">
+    <canvas id="top" width="256" height="192"></canvas>
+    <canvas id="bottom" width="256" height="192"></canvas>
+  </div>
+  <div id="left" class="pad">
+    <b class="btn shoulder" data-key="9">L</b>
+    <div id="dpad"><i></i><i></i></div>
+    <b class="btn pill" data-key="2">SELECT</b>
+  </div>
+  <div id="right" class="pad">
+    <b class="btn shoulder" data-key="8">R</b>
+    <div id="abxy">
+      <b class="btn" data-key="10">X</b><b class="btn" data-key="11">Y</b><b class="btn" data-key="0">A</b><b class="btn" data-key="1">B</b>
+    </div>
+    <b class="btn pill" data-key="3">START</b>
+  </div>
+</main>
+
+<dialog id="sheet">
+  <h2 id="sheet-title"></h2>
+  <div id="sheet-body"></div>
+</dialog>
+<div id="toast" role="status"></div>
+<input type="file" id="file" hidden>
+<script src="app.js"></script>
+</body>
+</html>

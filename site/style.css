@@ -1,0 +1,76 @@
+:root { color-scheme: light dark;
+  --shell: light-dark(#ecebe7, #26262a); --edge: light-dark(#fff, #3a3a40); --low: light-dark(#cfcdc6, #17171a);
+  --key: light-dark(#f7f6f3, #35353b); --ink: light-dark(#2b2b2f, #eceae6); --dim: light-dark(#6b6a68, #a5a3a0);
+  --blue: light-dark(#0f6fc6, #5aaef5); --on-blue: light-dark(#fff, #0c1c2b); }
+:root[data-theme=light] { color-scheme: light } :root[data-theme=dark] { color-scheme: dark }
+* { box-sizing: border-box; min-width: 0; -webkit-tap-highlight-color: transparent }
+[hidden] { display: none !important }
+html, body { height: 100%; margin: 0; overscroll-behavior: none }
+body { background: var(--shell); color: var(--ink); font: 17px/1.5 -apple-system, "Apple SD Gothic Neo", "Noto Sans KR", sans-serif;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left) }
+button { font: inherit; color: inherit; border: 0; background: none; min-height: 44px; padding: 0 16px; border-radius: 10px; cursor: pointer; touch-action: manipulation }
+button:focus-visible { outline: 3px solid var(--blue); outline-offset: 2px }
+
+#home { max-width: 860px; min-height: 100%; margin: auto; padding: clamp(28px, 7vh, 80px) 24px 40px }
+h1 { font-size: clamp(32px, 6vw, 48px); line-height: 1.05; letter-spacing: -.03em; margin: 0 }
+header p { font-size: 19px; color: var(--dim); margin: 10px 0 34px }
+#games { display: grid; gap: 2px; border-radius: 16px; overflow: hidden }
+.game { display: flex; background: var(--key) }
+.game > button { border-radius: 0; min-height: 76px }
+.game .open { flex: 1; display: flex; gap: 16px; align-items: center; text-align: left; padding: 10px 16px }
+.game canvas { width: 48px; height: 48px; image-rendering: pixelated; flex: none; border-radius: 8px; background: var(--low) }
+.game strong { display: block; line-height: 1.3 } .game span { color: var(--dim); font-size: 14px }
+#empty { background: var(--low); border-radius: 16px; padding: 36px 24px; margin: 0; text-align: center }
+.main { display: block; width: 100%; margin: 18px 0; min-height: 56px; background: var(--blue); color: var(--on-blue); font-weight: 700; border-radius: 16px }
+.small { color: var(--dim); font-size: 14px }
+
+#play { position: fixed; inset: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  display: grid; grid-template: "nav nav" auto "stage stage" minmax(0, 1fr) "left right" auto / 1fr 1fr;
+  user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; touch-action: none }
+nav { grid-area: nav; display: flex; align-items: center; gap: 8px; padding: 6px 10px }
+#speeds { display: flex; background: var(--low); border-radius: 12px; padding: 3px; margin-left: auto }
+#speeds button { padding: 0 18px; min-height: 40px; font-weight: 600 }
+#speeds button.on { background: var(--blue); color: var(--on-blue) }
+#stat { min-width: 5.2em; font-size: 14px; color: var(--dim); margin-right: auto; font-variant-numeric: tabular-nums }
+#stage { grid-area: stage; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; container-type: size; margin: 0 8px }
+#stage canvas { background: #000; border-radius: 4px; touch-action: none; width: min(100cqw, (100cqh - 6px) * 2 / 3); aspect-ratio: 4/3; height: auto; flex: none }
+#stage.sharp canvas { image-rendering: pixelated }
+#play[data-layout=side] #stage { flex-direction: row }
+#play[data-layout=side] #stage canvas { width: min((100cqw - 6px) / 2, 100cqh * 4 / 3) }
+#play[data-layout=touch] #top { width: min(40cqw, 26cqh * 4 / 3) }
+#play[data-layout=touch] #bottom { width: min(100cqw, (74cqh - 6px) * 4 / 3) }
+#play.gba #stage canvas { aspect-ratio: 3/2; width: min(100cqw, 100cqh * 3 / 2) } #play.gba #bottom { display: none }
+
+.pad { display: flex; flex-direction: column; align-items: center; gap: 14px; padding: 8px 16px 18px; --s: clamp(150px, 24vw, 210px) }
+#left { grid-area: left } #right { grid-area: right }
+.btn { display: grid; place-items: center; background: var(--key); color: var(--dim); font-weight: 600; font-style: normal; box-shadow: inset 0 1px var(--edge), 0 2px 0 var(--low); touch-action: none }
+.btn.down { background: var(--low); color: var(--ink); box-shadow: none; transform: translateY(2px) }
+.shoulder { width: 100%; max-width: 240px; height: 46px; border-radius: 12px }
+.pill { width: 104px; height: 44px; border-radius: 22px; font-size: 13px }
+#dpad, #abxy { position: relative; width: var(--s); height: var(--s); touch-action: none }
+#dpad i { position: absolute; inset: 33% 0; background: var(--key); border-radius: 12px; box-shadow: inset 0 1px var(--edge), 0 2px 0 var(--low) }
+#dpad i + i { inset: 0 33%; box-shadow: inset 0 1px var(--edge), 0 2px 0 var(--low) }
+#dpad::after { content: ""; position: absolute; inset: 34%; background: var(--key); z-index: 1 }
+#dpad::before { content: ""; position: absolute; z-index: 2; width: 24%; height: 24%; left: 38%; top: 38%; border-radius: 50%; background: var(--low); transform: translate(calc(var(--x, 0) * 140%), calc(var(--y, 0) * 140%)) }
+#abxy .btn { position: absolute; width: 37%; height: 37%; border-radius: 50%; font-size: 20px }
+#abxy .btn:nth-child(1) { left: 31.5%; top: 0 } #abxy .btn:nth-child(2) { left: 0; top: 31.5% }
+#abxy .btn:nth-child(3) { right: 0; top: 31.5% } #abxy .btn:nth-child(4) { left: 31.5%; bottom: 0 }
+
+@media (orientation: landscape) {
+  #play { grid-template: "nav nav nav" auto "left stage right" minmax(0, 1fr) / clamp(150px, 24vw, 290px) minmax(0, 1fr) clamp(150px, 24vw, 290px) }
+  .pad { justify-content: space-between; padding: 4px 12px 24px; --s: min(100%, 210px, 46vh) }
+  #dpad, #abxy { height: auto; aspect-ratio: 1 }
+}
+#play.nopad .pad { display: none } #play.nopad #stage { grid-area: 2 / 1 / -1 / -1 }
+@media (max-width: 480px) { nav button { padding: 0 10px } #speeds button { padding: 0 11px } #stat { display: none } #menu { margin-left: auto } }
+
+dialog { border: 0; border-radius: 20px; padding: 22px; width: min(440px, calc(100vw - 32px)); max-height: 86vh; background: var(--shell); color: var(--ink); box-shadow: 0 12px 60px #0007 }
+dialog::backdrop { background: #0008 } h2 { margin: 0 0 14px; font-size: 21px }
+#sheet-body { display: grid; gap: 8px } #sheet-body button { background: var(--key); min-height: 50px; width: 100% }
+#sheet-body p { margin: 0 0 6px } #sheet-body .danger { color: light-dark(#b3261e, #ff9a90) }
+#sheet-body label { display: flex; align-items: center; justify-content: space-between; gap: 16px; background: var(--key); border-radius: 10px; padding: 0 16px; min-height: 50px }
+input[type=range] { width: 55%; accent-color: var(--blue) }
+#toast { position: fixed; left: 50%; bottom: 34px; transform: translateX(-50%); background: var(--ink); color: var(--shell); padding: 10px 18px; border-radius: 12px; opacity: 0; transition: opacity .2s; pointer-events: none; max-width: 90vw; z-index: 9 }
+#toast.on { opacity: 1 }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important } }
+a { color: var(--blue) }

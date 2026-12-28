@@ -1,0 +1,2 @@
+{ "name": "DS 배속 플레이어", "short_name": "DS 배속", "start_url": "./", "display": "fullscreen", "background_color": "#26262a", "theme_color": "#26262a",
+  "icons": [{ "src": "icon.png", "sizes": "512x512", "type": "image/png" }] }

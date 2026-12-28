@@ -1,1 +1,10 @@
-# ds-speed-player
+# DS 배속 플레이어
+
+사파리에서 돌아가는 DS 에뮬레이터. 게임은 2·3·4배속, 음악은 원래 속도. [NooDS](https://github.com/Hydr8gon/NooDS) `4cb1439` 기반, GPLv3.
+
+- `core/src/core/hle/seq_player.*` — 게임이 ARM7 사운드 드라이버에 보내는 명령을 엿보고 음악을 실제 시간 기준으로 따로 연주
+- `core/src/ui/web/main.cpp` — 브라우저용 C API와 소리 전환
+- `site/` — 웹앱. 이 폴더를 그대로 HTTPS로 올리면 됨 (예: GitHub Pages). 홈 화면 설치와 오프라인 실행 지원
+- `build.sh` — Emscripten SDK가 PATH에 있을 때 `site/noods.{js,wasm}`을 다시 빌드
+
+한계: 녹음된 음악을 스트리밍하는 게임은 배속 중 그 음악이 나오지 않고, 공용 드라이버를 쓰지 않는 게임은 음악이 끊겨 들린다.
