@@ -341,11 +341,90 @@ function importSave(g, after) {
   });
 }
 
+// ---- Patches -------------------------------------------------------------------------------
+const crcTable = Uint32Array.from({ length: 256 }, (_, n) => { for (let i = 0; i < 8; i++) n = n & 1 ? n >>> 1 ^ 0xEDB88320 : n >>> 1; return n; });
+function crc32(data) { let c = ~0; for (let i = 0; i < data.length; i++) c = crcTable[(c ^ data[i]) & 255] ^ c >>> 8; return ~c >>> 0; }
+class PatchError extends Error {}
+const wrongGame = '이 게임에 맞는 패치가 아니에요';
+
+function applyPatch(rom, patch) {
+  const broken = () => { throw new PatchError('패치 파일이 깨졌어요'); };
+  const magic = String.fromCharCode(...patch.subarray(0, 5));
+  let p = 0;
+  const byte = () => p < patch.length ? patch[p++] : broken();
+  if (magic === 'PATCH') { // IPS has no checksums, so a wrong game can't be noticed
+    p = 5;
+    const big = n => { let v = 0; while (n--) v = v * 256 + byte(); return v; };
+    const parts = [];
+    let size = rom.length, cut = 0;
+    for (let at; (at = big(3)) !== 0x454F46;) {
+      const n = big(2), run = n ? 0 : big(2), start = p;
+      if (n) { p += n; if (p > patch.length) broken(); }
+      parts.push(n ? [at, patch.subarray(start, p)] : [at, null, run, byte()]);
+      size = Math.max(size, at + (n || run));
+    }
+    if (patch.length - p === 3) cut = big(3);
+    const out = new Uint8Array(size);
+    out.set(rom);
+    for (const [at, data, run, value] of parts) data ? out.set(data, at) : out.fill(value, at, at + run);
+    return cut ? out.slice(0, cut) : out;
+  }
+  if (magic.slice(0, 4) !== 'BPS1' || patch.length < 19) throw new PatchError('.bps나 .ips 패치 파일이 아니에요');
+  const view = new DataView(patch.buffer, patch.byteOffset, patch.length), end = patch.length - 12;
+  if (view.getUint32(end + 8, true) !== crc32(patch.subarray(0, end + 8))) broken();
+  const number = () => { let v = 0, scale = 1; for (;;) { const b = byte(); v += (b & 127) * scale; if (b & 128) return v; scale *= 128; v += scale; } };
+  p = 4;
+  const from = number(), size = number(), notes = number();
+  p += notes;
+  if (from !== rom.length || view.getUint32(end, true) !== crc32(rom)) throw new PatchError(wrongGame);
+  if (size > 0x20000000) broken();
+  const out = new Uint8Array(size);
+  let at = 0, source = 0, target = 0;
+  while (p < end) {
+    const v = number(), kind = v % 4, n = Math.floor(v / 4) + 1;
+    if (at + n > size) broken();
+    if (kind === 0) out.set(rom.subarray(at, at + n), at);
+    else if (kind === 1) { out.set(patch.subarray(p, p + n), at); p += n; }
+    else {
+      const move = number(), by = (move % 2 ? -1 : 1) * Math.floor(move / 2);
+      if (kind === 2) { source += by; if (source < 0 || source + n > rom.length) broken(); out.set(rom.subarray(source, source + n), at); source += n; }
+      else { target += by; if (target < 0 || target >= at) broken(); for (let i = 0; i < n; i++) out[at + i] = out[target++]; }
+    }
+    at += n;
+  }
+  if (at !== size || view.getUint32(end + 4, true) !== crc32(out)) broken();
+  return out;
+}
+
+// The patched game is a new entry with a copy of the save, so the original stays as it is
+function patchGame(g) {
+  pickFile(async f => {
+    toast('패치하는 중…', true);
+    try {
+      const patch = new Uint8Array(await f.arrayBuffer()), id = `${g.id}-p${crc32(patch).toString(16)}`;
+      if ((await get('games', id))?.chunks) return toast('이 패치를 적용한 게임이 이미 있어요');
+      const rom = await loadRom(g).catch(() => { throw new PatchError('게임 파일을 읽지 못했어요'); });
+      const out = applyPatch(rom, patch);
+      const made = { ...g, id, title: `${g.title} (${f.name.replace(/\.\w+$/, '')})`, size: out.length, played: Date.now() };
+      delete made.blob;
+      const save = await get('saves', g.id), had = await get('saves', id);
+      made.chunks = await storeRom(id, new Blob([out]));
+      if (save && !had) await storeSave(id, save);
+      await put('games', id, made);
+      await list();
+      toast(had ? '패치한 게임을 다시 넣었어요. 예전 세이브로 이어져요' : save ? '패치한 게임을 만들고 세이브도 복사했어요' : '패치한 게임을 만들었어요');
+    } catch (error) {
+      toast(error instanceof PatchError ? error.message : error?.name === 'QuotaExceededError' ? '저장 공간이 부족해요' : '패치하지 못했어요');
+    }
+  });
+}
+
 function manage(g) {
   sheet(g.title, [
     { text: '치트', stay: true, run: () => showCheats(g) },
     { text: '세이브 내보내기', run: () => exportSave(g) },
     { text: '세이브 가져오기 (.sav, .dsv)', run: () => importSave(g) },
+    { text: '패치 적용 (.bps, .ips)', run: () => patchGame(g) },
     { text: '게임 삭제', danger: true, run: () => sheet('게임을 삭제할까요?', ['게임 파일만 지우고 세이브는 남겨 둬요. 같은 파일을 다시 넣으면 이어서 할 수 있어요.',
       { text: '삭제', danger: true, run: async () => { await del('games', g.id); await dropRom(g.id, g.chunks || 0); list(); } }, { text: '취소' }]) },
     { text: '닫기' }]);
