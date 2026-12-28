@@ -3,29 +3,45 @@ const $ = id => document.getElementById(id);
 const on = (el, types, fn) => types.split(' ').forEach(t => el.addEventListener(t, fn, { passive: false }));
 
 // ---- Storage -------------------------------------------------------------------------------
-// games: {id, name, title, size, icon, played, blob}
+// games: {id, name, title, size, icon, played, chunks}; older versions had the file itself as "blob"
+// roms: the game's bytes as "id/0", "id/1"... Plain bytes, since Safari can lose the file behind a stored Blob
 // saves: raw bytes by game id, and "id/meta" {time, synced}, "id/backup" raw bytes
 // states: "id/1" to "id/3" {data, time, shot}; older versions kept one state's raw bytes under "id"
 let memory = null; // Used when the browser refuses to store anything
-const open = new Promise((ok, no) => {
-  const r = indexedDB.open('ds-emu', 1);
-  r.onupgradeneeded = () => ['games', 'saves', 'states'].forEach(s => r.result.createObjectStore(s));
-  r.onsuccess = () => ok(r.result);
+const STORES = ['games', 'saves', 'states', 'roms'];
+let opened = null;
+const open = () => opened ||= new Promise((ok, no) => {
+  const r = indexedDB.open('ds-emu', 2);
+  r.onupgradeneeded = () => STORES.forEach(s => r.result.objectStoreNames.contains(s) || r.result.createObjectStore(s));
+  r.onblocked = () => toast('다른 창에 열려 있는 이 앱을 닫아 주세요', true);
+  r.onsuccess = () => {
+    r.result.onversionchange = () => r.result.close();
+    r.result.onclose = () => opened = null;
+    ok(r.result);
+  };
   r.onerror = () => no(r.error);
-}).catch(() => { memory = { games: new Map, saves: new Map, states: new Map }; return null; });
+}).catch(() => { memory = Object.fromEntries(STORES.map(s => [s, new Map])); return null; });
 
-async function db(store, mode, run) {
-  const base = await open;
-  return new Promise((ok, no) => {
-    const tx = base.transaction(store, mode), req = run(tx.objectStore(store));
-    tx.oncomplete = () => ok(req.result);
-    tx.onerror = tx.onabort = () => no(tx.error);
-  });
+async function db(store, mode, run, retried) {
+  const base = await open();
+  try {
+    return await new Promise((ok, no) => {
+      const tx = base.transaction(store, mode), req = run(tx.objectStore(store));
+      tx.oncomplete = () => ok(req?.result);
+      tx.onerror = tx.onabort = () => no(tx.error || new Error('저장소 오류'));
+    });
+  } catch (error) {
+    // Safari can drop the connection while the app is in the background, so connect again once
+    if (retried || error?.name === 'QuotaExceededError') throw error;
+    opened = null;
+    try { base.close(); } catch {}
+    return db(store, mode, run, true);
+  }
 }
-const get = async (s, k) => { await open; return memory ? memory[s].get(k) : db(s, 'readonly', o => o.get(k)); };
-const put = async (s, k, v) => { await open; return memory ? memory[s].set(k, v) : db(s, 'readwrite', o => o.put(v, k)); };
-const del = async (s, k) => { await open; return memory ? memory[s].delete(k) : db(s, 'readwrite', o => o.delete(k)); };
-const all = async s => { await open; return memory ? [...memory[s].values()] : db(s, 'readonly', o => o.getAll()); };
+const get = async (s, k) => { await open(); return memory ? memory[s].get(k) : db(s, 'readonly', o => o.get(k)); };
+const put = async (s, k, v) => { await open(); return memory ? memory[s].set(k, v) : db(s, 'readwrite', o => o.put(v, k)); };
+const del = async (s, k) => { await open(); return memory ? memory[s].delete(k) : db(s, 'readwrite', o => o.delete(k)); };
+const all = async s => { await open(); return memory ? [...memory[s].values()] : db(s, 'readonly', o => o.getAll()); };
 
 const pref = (k, fallback) => { try { return JSON.parse(localStorage.getItem('ds-' + k)) ?? fallback; } catch { return fallback; } };
 const setPref = (k, v) => { try { localStorage.setItem('ds-' + k, JSON.stringify(v)); } catch {} };
@@ -177,6 +193,28 @@ async function unzip(file) {
   return null;
 }
 
+const CHUNK = 8 << 20;
+async function storeRom(id, file) {
+  const chunks = Math.ceil(file.size / CHUNK);
+  try {
+    for (let i = 0; i < chunks; i++) await put('roms', `${id}/${i}`, await file.slice(i * CHUNK, (i + 1) * CHUNK).arrayBuffer());
+  } catch (error) { await dropRom(id, chunks); throw error; }
+  return chunks;
+}
+async function dropRom(id, chunks) { for (let i = 0; i < chunks; i++) await del('roms', `${id}/${i}`).catch(() => {}); }
+
+// The whole game goes into memory, so nothing has to be read from storage while playing
+async function loadRom(g) {
+  if (!g.chunks) return new Uint8Array(await g.blob.arrayBuffer());
+  const data = new Uint8Array(g.size);
+  for (let i = 0; i < g.chunks; i++) {
+    const part = await get('roms', `${g.id}/${i}`);
+    if (!part) throw new Error('missing');
+    data.set(new Uint8Array(part), i * CHUNK);
+  }
+  return data;
+}
+
 async function describe(file) {
   const gba = /\.gba$/i.test(file.name), head = new Uint8Array(await file.slice(0, 0x200).arrayBuffer());
   if (head.length < 0x200) return null;
@@ -201,7 +239,7 @@ async function describe(file) {
 
 async function addGames(files, folder) {
   if (!files.length) return folder && toast('폴더에 .nds 파일이 없어요');
-  const have = new Set((await all('games').catch(() => [])).map(g => g.id));
+  const have = new Set((await all('games').catch(() => [])).filter(g => g.chunks).map(g => g.id));
   let added = 0, known = 0, bad = 0, full = null;
   for (const [i, original] of files.entries()) {
     toast(files.length > 1 ? `넣는 중… ${i + 1}/${files.length}` : '넣는 중…', true);
@@ -211,9 +249,14 @@ async function addGames(files, folder) {
       const game = await describe(file);
       if (!game) { bad++; continue; }
       if (have.has(game.id) && files.length > 1) { known++; continue; }
-      game.blob = file.slice();
       game.played = Date.now();
-      try { await put('games', game.id, game); } catch { full = game; break; }
+      try { await file.slice(0, 1).arrayBuffer(); } catch { bad++; continue; }
+      try { game.chunks = await storeRom(game.id, file); await put('games', game.id, game); }
+      catch (error) {
+        if (error?.name === 'NotFoundError' || error?.name === 'NotReadableError') { bad++; continue; }
+        full = { ...game, chunks: 0, blob: file };
+        break;
+      }
       have.add(game.id);
       added++;
     } catch { bad++; }
@@ -298,7 +341,7 @@ function manage(g) {
     { text: '세이브 내보내기', run: () => exportSave(g) },
     { text: '세이브 가져오기 (.sav, .dsv)', run: () => importSave(g) },
     { text: '게임 삭제', danger: true, run: () => sheet('게임을 삭제할까요?', ['게임 파일만 지우고 세이브는 남겨 둬요. 같은 파일을 다시 넣으면 이어서 할 수 있어요.',
-      { text: '삭제', danger: true, run: async () => { await del('games', g.id); list(); } }, { text: '취소' }]) },
+      { text: '삭제', danger: true, run: async () => { await del('games', g.id); await dropRom(g.id, g.chunks || 0); list(); } }, { text: '취소' }]) },
     { text: '닫기' }]);
 }
 $('add').onclick = () => { $('files').value = ''; $('files').click(); };
@@ -357,12 +400,27 @@ async function play(g, fromCloud) {
       }
     }
     if (game !== g) return;
-    worker = new Worker('worker.js');
+    let rom;
+    try {
+      rom = await loadRom(g);
+      if (!g.chunks && saved.has(g.id)) { // Stored by an older version
+        g.chunks = await storeRom(g.id, new Blob([rom])).catch(() => 0);
+        if (g.chunks) delete g.blob;
+      }
+    } catch (error) {
+      if (game !== g) return;
+      stop();
+      if (error instanceof RangeError) return sheet('메모리가 부족해요', ['다른 앱이나 사파리 탭을 닫고 다시 켜 주세요.', { text: '확인' }]);
+      return sheet('게임 파일을 다시 골라 주세요', ['사파리가 저장해 둔 게임 파일을 잃어버렸어요. 같은 파일을 다시 넣으면 세이브와 상태 저장은 그대로 이어져요.',
+        { text: '파일 고르기', run: () => $('add').click() }, { text: '닫기' }]);
+    }
+    if (game !== g) return;
+    worker = new Worker('worker.js?v=2');
     worker.onmessage = e => { if (game === g) receive(e); };
     worker.onerror = e => crash(e.message || '에뮬레이터를 불러오지 못했어요');
-    send('start', { rom: g.blob, name: g.name, save, port: pipe.port2 }, [pipe.port2]);
+    send('start', { rom, name: g.name, save, port: pipe.port2 }, [pipe.port2, rom.buffer]);
   } catch (e) { crash(String(e?.message || e)); }
-  if (g.blob && !memory) put('games', g.id, { ...g, played: Date.now() }).catch(() => {});
+  if (g.chunks && worker) put('games', g.id, { ...g, played: Date.now() }).catch(() => {});
   navigator.wakeLock?.request('screen').then(w => wake = w).catch(() => {});
   await sound;
 }
@@ -727,7 +785,7 @@ document.querySelectorAll('.full').forEach(b => {
 });
 on(document, 'fullscreenchange webkitfullscreenchange', () => document.querySelectorAll('.full').forEach(b => b.textContent = isFull() ? '전체화면 끄기' : '전체화면'));
 $('install').hidden = installed || window.top !== window || !navigator.maxTouchPoints || !('standalone' in navigator);
-open.then(() => $('nostore').hidden = !memory);
+open().then(() => $('nostore').hidden = !memory);
 
 // Offline use and home screen install, where the page is hosted on its own
 if (window.top === window && location.protocol === 'https:') navigator.serviceWorker?.register('sw.js').catch(() => {});

@@ -101,7 +101,7 @@ const handlers = {
       audioPort = port;
       const mod = await NooDS();
       for (const dir of ['/rom', '/data', '/data/saves', '/data/states', '/data/cheats']) mod.FS.mkdir(dir);
-      mod.FS.mount(mod.WORKERFS, { blobs: [{ name, data: rom }] }, '/rom');
+      mod.FS.writeFile('/rom/' + name, rom, { canOwn: true }); // Kept as it is, without a copy
       if (save) mod.FS.writeFile(SAVE, save);
       const error = mod.ccall('emu_load', 'number', ['string'], ['/rom/' + name]);
       if (error) throw new Error('이 파일은 실행할 수 없어요. 게임 파일이 맞는지 확인해 주세요.');
