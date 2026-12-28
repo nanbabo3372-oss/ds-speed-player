@@ -37,6 +37,7 @@
 #include "gpu/gpu_3d_renderer.h"
 #include "hle/action_replay.h"
 #include "hle/dldi.h"
+#include "hle/gba_cheats.h"
 #include "hle/hle_arm7.h"
 #include "hle/gba_player.h"
 #include "hle/hle_bios.h"
@@ -125,6 +126,7 @@ public:
     bool realGbaBios;
 
     ActionReplay actionReplay;
+    GbaCheats gbaCheats;
     Aes aes;
     CartridgeGba cartridgeGba;
     CartridgeNds cartridgeNds;

@@ -96,8 +96,11 @@ function pause() {
   if (m) flushSave();
 }
 
+// Replace all cheats; returns a number for each: 0, or which line of its code can't be used
+const setCheats = text => m.ccall('emu_cheats', 'string', ['string'], [text]).split(' ').map(Number);
+
 const handlers = {
-  async start({ rom, save, name, port }) {
+  async start({ rom, save, name, port, cheats }) {
     try {
       audioPort = port;
       const mod = await NooDS();
@@ -108,6 +111,7 @@ const handlers = {
       if (error) throw new Error('이 파일은 실행할 수 없어요. 게임 파일이 맞는지 확인해 주세요.');
       if (mod._emu_is_gba()) FPS = 59.7275;
       m = mod;
+      if (cheats) setCheats(cheats);
       postMessage({ type: 'ready' });
       resume();
     } catch (error) {
@@ -134,6 +138,7 @@ const handlers = {
     m.FS.writeFile(STATE, data);
     postMessage({ type: 'reply', id, data: !!m._emu_load_state() });
   },
+  cheats({ id, text }) { postMessage({ type: 'reply', id, data: m ? setCheats(text) : null }); },
   flush({ id }) { if (m) { pause(); } postMessage({ type: 'reply', id, data: m ? read(SAVE) : null }); },
 };
 onmessage = ({ data }) => handlers[data.type]?.(data);

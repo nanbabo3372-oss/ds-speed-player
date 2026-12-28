@@ -30,6 +30,7 @@ struct ARCheat {
     std::string name;
     std::vector<uint32_t> code;
     bool enabled;
+    uint32_t counter = 0;
 };
 
 class ActionReplay {
@@ -43,6 +44,7 @@ public:
     bool loadCheats();
     bool saveCheats();
     void applyCheats();
+    static int check(const std::vector<uint32_t> &code);
 
 private:
     Core *core;

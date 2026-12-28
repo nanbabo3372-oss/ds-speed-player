@@ -98,6 +98,12 @@ dialog::backdrop { background: #0008 } h2 { margin: 0 0 14px; font-size: 21px }
 #sheet-body { display: grid; gap: 8px } #sheet-body button { background: var(--key); min-height: 50px; width: 100% }
 #sheet-body p { margin: 0 0 6px } #sheet-body .danger { color: light-dark(#b3261e, #ff9a90) }
 #sheet-body label { display: flex; align-items: center; justify-content: space-between; gap: 16px; background: var(--key); border-radius: 10px; padding: 0 16px; min-height: 50px }
+#sheet-body .error { color: light-dark(#b3261e, #ff9a90); margin: 0 }
+#sheet-body .cheat { display: grid; grid-template-columns: 1fr auto; gap: 8px } #sheet-body .cheat label { min-width: 0; cursor: pointer; justify-content: flex-start }
+.cheat span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap } #sheet-body .cheat button { width: auto }
+.cheat input { flex: none; width: 24px; height: 24px; margin: 0; accent-color: var(--blue) }
+#sheet-body textarea, #sheet-body input[type=text] { font: inherit; font-size: 17px; color: inherit; background: var(--key); border: 0; border-radius: 10px; padding: 13px 16px; width: 100% }
+#sheet-body textarea { font-family: ui-monospace, Menlo, monospace; min-height: 190px; resize: vertical }
 input[type=range] { width: 55%; accent-color: var(--blue) }
 #toast { position: fixed; left: 50%; bottom: 34px; transform: translateX(-50%); background: var(--ink); color: var(--shell); padding: 10px 18px; border-radius: 12px; opacity: 0; transition: opacity .2s; pointer-events: none; max-width: 90vw; z-index: 9 }
 #toast.on { opacity: 1 }

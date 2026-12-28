@@ -17,6 +17,8 @@
     along with NooDS. If not, see <https://www.gnu.org/licenses/>.
 */
 
+#include <algorithm>
+
 #include "../core.h"
 
 void ActionReplay::setPath(std::string path) {
@@ -100,13 +102,17 @@ void ActionReplay::applyCheats() {
         if (!cheats[i].enabled) continue;
         uint32_t offset = 0;
         uint32_t dataReg = 0;
-        uint32_t counter = 0;
+        uint32_t &counter = cheats[i].counter; // Counts between frames
         uint32_t loopCount = 0;
         uint32_t loopAddress = 0;
         bool condFlag = false;
+        uint32_t steps = 0;
 
         // Loop through lines of a cheat's code
         for (uint32_t address = 0; address < cheats[i].code.size(); address += 2) {
+            // Give up on a code that would never finish
+            if (++steps > 0x40000) break;
+
             // Check the condition flag
             uint32_t *line = &cheats[i].code[address];
             if (condFlag) {
@@ -306,7 +312,7 @@ void ActionReplay::applyCheats() {
 
             case 0xE: // Parameter copy
                 // Copy parameter bytes to memory and jump to the next opcode
-                for (uint32_t j = 0; j < line[1]; j++) {
+                for (uint32_t j = 0; j < line[1] && address + (j >> 2) + 2 < cheats[i].code.size(); j++) {
                     uint8_t value = line[(j >> 2) + 2] >> ((j & 0x3) * 8);
                     core->memory.write<uint8_t>(1, (line[0] & 0xFFFFFFF) + offset + j, value);
                 }
@@ -315,7 +321,7 @@ void ActionReplay::applyCheats() {
 
             case 0xF: // Memory copy
                 // Copy bytes from one memory location to another
-                for (uint32_t j = 0; j < line[1]; j++) {
+                for (uint32_t j = 0; j < std::min<uint32_t>(line[1], 0x400000); j++) {
                     uint8_t value = core->memory.read<uint8_t>(1, offset + j);
                     core->memory.write<uint8_t>(1, (line[0] & 0xFFFFFFF) + j, value);
                 }
@@ -329,4 +335,19 @@ void ActionReplay::applyCheats() {
         }
     }
     mutex.unlock();
+}
+
+// Find a line that isn't a valid code; returns its number from 1, or 0 if all are fine
+int ActionReplay::check(const std::vector<uint32_t> &code) {
+    for (uint32_t i = 0; i < code.size(); i += 2) {
+        uint32_t op = code[i] >> 24;
+        if (op >= 0xD0 && op < 0xE0 ? op > 0xDC : (op >= 0xC0 && op < 0xD0 && op != 0xC0 && op != 0xC5 && op != 0xC6))
+            return i / 2 + 1;
+        if ((op >> 4) == 0xE) { // The parameters come from the next lines
+            uint32_t rows = code[i + 1] / 8 + (code[i + 1] % 8 != 0);
+            if (rows > code.size() / 2 - i / 2 - 1) return i / 2 + 1;
+            i += rows * 2;
+        }
+    }
+    return 0;
 }

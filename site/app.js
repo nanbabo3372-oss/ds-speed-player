@@ -343,6 +343,7 @@ function importSave(g, after) {
 
 function manage(g) {
   sheet(g.title, [
+    { text: '치트', stay: true, run: () => showCheats(g) },
     { text: '세이브 내보내기', run: () => exportSave(g) },
     { text: '세이브 가져오기 (.sav, .dsv)', run: () => importSave(g) },
     { text: '게임 삭제', danger: true, run: () => sheet('게임을 삭제할까요?', ['게임 파일만 지우고 세이브는 남겨 둬요. 같은 파일을 다시 넣으면 이어서 할 수 있어요.',
@@ -460,11 +461,12 @@ async function play(g, fromCloud) {
       return sheet('게임 파일을 다시 골라 주세요', ['사파리가 저장해 둔 게임 파일을 잃어버렸어요. 같은 파일을 다시 넣으면 세이브와 상태 저장은 그대로 이어져요.',
         { text: '파일 고르기', run: () => $('add').click() }, { text: '닫기' }]);
     }
+    const cheats = cheatText(await get('states', g.id + '/cheats').catch(() => null) || []);
     if (game !== g) return;
-    worker = new Worker('worker.js?v=5');
+    worker = new Worker('worker.js?v=6');
     worker.onmessage = e => { if (game === g) receive(e); };
     worker.onerror = e => crash(e.message || '에뮬레이터를 불러오지 못했어요');
-    send('start', { rom, name: g.name, save, port: pipe.port2 }, [pipe.port2, rom.buffer]);
+    send('start', { rom, name: g.name, save, port: pipe.port2, cheats }, [pipe.port2, rom.buffer]);
   } catch (e) { crash(String(e?.message || e)); }
   if (g.chunks && worker) put('games', g.id, { ...g, played: Date.now() }).catch(() => {});
   navigator.wakeLock?.request('screen').then(w => wake = w).catch(() => {});
@@ -581,6 +583,7 @@ $('menu').onclick = async () => {
   sheet('메뉴', [
     label,
     themes,
+    { text: '치트', stay: true, run: () => showCheats(g) },
     { text: '버튼 위치 바꾸기', run: startEdit },
     !isGba(g) && toggle('화면 배치', 'layout', [['stack', '위아래'], ['side', '나란히'], ['touch', '아래 화면 크게']], pref('layout', 'stack')),
     toggle('화면 느낌', 'sharp', [[true, '선명하게'], [false, '부드럽게']], pref('sharp', true)),
@@ -590,6 +593,81 @@ $('menu').onclick = async () => {
     { text: '계속하기' }]);
   skin();
 };
+
+// ---- Cheats: kept for each game, and checked by the emulator ----
+const cheatText = cheats => cheats.map(c => (c.on ? '+' : '-') + '\n' + c.code + '\n').join('');
+const saveCheats = (g, cheats) => put('states', g.id + '/cheats', cheats);
+// Use a list right away; returns which line of each cheat can't be used, or 0
+const useCheats = async cheats => worker ? await ask('cheats', { text: cheatText(cheats) }) || [] : [];
+
+async function showCheats(g) {
+  const cheats = await get('states', g.id + '/cheats') || [];
+  if (worker && game !== g) return;
+  const rows = cheats.map((cheat, i) => {
+    const row = document.createElement('div'), label = document.createElement('label'), box = document.createElement('input'), name = document.createElement('span');
+    row.className = 'cheat';
+    Object.assign(box, { type: 'checkbox', checked: cheat.on });
+    name.textContent = cheat.name;
+    label.append(box, name);
+    row.append(label);
+    box.onchange = async () => {
+      cheat.on = box.checked;
+      try { await saveCheats(g, cheats); } catch { toast('저장하지 못했어요'); }
+      useCheats(cheats);
+    };
+    const button = document.createElement('button');
+    button.textContent = worker ? '수정' : '삭제';
+    button.setAttribute('aria-label', `${cheat.name} ${button.textContent}`);
+    button.onclick = () => worker ? editCheat(g, cheats, i) : removeCheat(g, cheats, i);
+    row.append(button);
+    return row;
+  });
+  sheet('치트', [
+    cheats.length ? '치트를 켜기 전에 게임을 저장해 두세요. 게임 버전에 안 맞는 코드는 게임을 멈추게 할 수 있어요.' : '아직 추가한 치트가 없어요.',
+    ...rows,
+    worker ? { text: '치트 추가', stay: true, run: () => editCheat(g, cheats, cheats.length) } : '치트 추가와 수정은 게임을 켠 뒤 메뉴에서 할 수 있어요.',
+    { text: '뒤로', stay: true, run: () => worker ? $('menu').onclick() : manage(g) }]);
+}
+
+async function removeCheat(g, cheats, i) {
+  cheats.splice(i, 1);
+  try { await saveCheats(g, cheats); } catch { toast('저장하지 못했어요'); }
+  await useCheats(cheats);
+  showCheats(g);
+}
+
+function editCheat(g, cheats, i) {
+  const old = cheats[i], name = document.createElement('input'), code = document.createElement('textarea'), error = document.createElement('p');
+  Object.assign(name, { type: 'text', placeholder: '이름 (예: 돈 최대)', value: old?.name || '', maxLength: 60, autocomplete: 'off' });
+  Object.assign(code, { value: old?.code || '', spellcheck: false, autocomplete: 'off', autocapitalize: 'characters',
+    placeholder: isGba(g) ? '82025840 0044' : '94000130 FCFF0000\n02123456 0000270F\nD2000000 00000000' });
+  name.setAttribute('aria-label', '치트 이름');
+  code.setAttribute('aria-label', '치트 코드');
+  code.setAttribute('autocorrect', 'off');
+  error.className = 'error';
+  error.setAttribute('role', 'alert');
+  const save = async () => {
+    const text = code.value.normalize('NFKC').split('\n').map(line => line.trim()).join('\n').trim();
+    const blank = text.split('\n').findIndex(line => /^[\dA-F\s:]*[XYZ?]{2,}[\dA-FXYZ\s:?]*$/i.test(line)) + 1;
+    if (!text) return error.textContent = '코드를 넣어 주세요.';
+    if (blank) return error.textContent = `${blank}번째 줄의 X나 Y 자리에는 원하는 값을 넣어 주세요. 코드를 찾은 곳에 값 목록이 있을 거예요.`;
+    const next = [...cheats];
+    next[i] = { name: name.value.trim() || `치트 ${i + 1}`, code: text, on: old ? old.on : true };
+    const bad = (await useCheats(next))[i];
+    if (bad) {
+      useCheats(cheats);
+      return error.textContent = `${bad}번째 줄은 쓸 수 없는 코드예요. ` + (isGba(g) ? '코드브레이커, 게임샤크, 액션 리플레이 코드만 돼요.' : 'DS 액션 리플레이 코드만 돼요.');
+    }
+    try { await saveCheats(g, next); } catch { toast('저장하지 못했어요'); }
+    showCheats(g);
+  };
+  sheet(old ? '치트 수정' : '치트 추가', [
+    (isGba(g) ? '코드브레이커, 게임샤크, 액션 리플레이 코드를 그대로 붙여 넣으세요.' : 'DS 액션 리플레이 코드를 그대로 붙여 넣으세요.') + ' 마스터 코드가 따로 있으면 먼저 추가하세요.',
+    name, code, error,
+    { text: '저장', stay: true, run: save },
+    old && { text: '삭제', danger: true, stay: true, run: () => removeCheat(g, cheats, i) },
+    { text: '취소', stay: true, run: () => showCheats(g) }]);
+}
 
 // ---- Sound check: plays a test tone both ways, so it's clear which one the device lets through ----
 function toneFile(loudness) {

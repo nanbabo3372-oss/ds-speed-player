@@ -299,7 +299,8 @@ void Gpu::gbaScanline308() {
         if (frames++ >= Settings::frameskip)
             frames = 0;
 
-        // Stop execution here in case the frontend needs to do things
+        // Apply cheats and stop execution in case the frontend needs to do things
+        core->gbaCheats.apply();
         core->endFrame();
         break;
 

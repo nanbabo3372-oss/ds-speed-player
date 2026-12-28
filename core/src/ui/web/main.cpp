@@ -1,6 +1,7 @@
 /*
     Browser frontend: a small C API called from site/worker.js. GPLv3, like the rest of NooDS.
 */
+#include <sstream>
 #include <algorithm>
 #include <cstring>
 #include <vector>
@@ -69,6 +70,54 @@ static void sink(void *, int left, int right, int rawLeft, int rawRight) {
     }
     audio.push_back(clip(left));
     audio.push_back(clip(right));
+}
+
+// Replace the cheats. Each one starts with a line that is "+" (on) or "-" (off), followed by its code.
+// Returns a number for each, separated by spaces: 0, or which line of its code can't be used.
+API const char *emu_cheats(const char *text) {
+    static std::string result;
+    result.clear();
+    core->gbaCheats.clear();
+    core->actionReplay.cheats.clear();
+
+    std::vector<std::vector<std::string>> cheats;
+    std::vector<bool> enabled;
+    std::istringstream stream(text);
+    for (std::string line; std::getline(stream, line);) {
+        if (line == "+" || line == "-") {
+            cheats.emplace_back();
+            enabled.push_back(line == "+");
+        }
+        else if (!cheats.empty()) cheats.back().push_back(line);
+    }
+
+    for (size_t i = 0; i < cheats.size(); i++) {
+        int error = 0;
+        if (core->gbaMode) error = core->gbaCheats.add(cheats[i], enabled[i]);
+        else {
+            // DS codes are pairs of 8 digits, with or without spaces
+            ARCheat cheat;
+            cheat.enabled = enabled[i];
+            std::vector<int> numbers;
+            for (size_t n = 0; n < cheats[i].size() && !error; n++) {
+                std::string digits;
+                for (char c : cheats[i][n]) {
+                    if (isxdigit((uint8_t)c)) digits += c;
+                    else if (!strchr(" \t\r:+-", c)) error = n + 1;
+                }
+                if (digits.size() % 16) error = n + 1;
+                for (size_t j = 0; j < digits.size() && !error; j += 8) {
+                    cheat.code.push_back(strtoul(digits.substr(j, 8).c_str(), nullptr, 16));
+                    if (j % 16) numbers.push_back(n + 1);
+                }
+            }
+            if (!error && numbers.empty()) error = 1;
+            if (!error && (error = ActionReplay::check(cheat.code))) error = numbers[error - 1];
+            if (!error) core->actionReplay.cheats.push_back(cheat);
+        }
+        result += (i ? " " : "") + std::to_string(error);
+    }
+    return result.c_str();
 }
 
 API int emu_load(const char *path) {
