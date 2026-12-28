@@ -713,6 +713,22 @@ setInterval(() => {
   trigger = now;
 }, 8);
 
+// ---- Full screen and installing ------------------------------------------------------------
+const root = document.documentElement, installed = navigator.standalone || matchMedia('(display-mode: standalone), (display-mode: fullscreen)').matches;
+const isFull = () => !!(document.fullscreenElement || document.webkitFullscreenElement);
+document.querySelectorAll('.full').forEach(b => {
+  b.hidden = installed || !(document.fullscreenEnabled || document.webkitFullscreenEnabled);
+  b.onclick = async () => {
+    try {
+      if (isFull()) await (document.exitFullscreen || document.webkitExitFullscreen).call(document);
+      else await (root.requestFullscreen || root.webkitRequestFullscreen).call(root);
+    } catch { toast('여기서는 전체화면을 켤 수 없어요'); }
+  };
+});
+on(document, 'fullscreenchange webkitfullscreenchange', () => document.querySelectorAll('.full').forEach(b => b.textContent = isFull() ? '전체화면 끄기' : '전체화면'));
+$('install').hidden = installed || window.top !== window || !navigator.maxTouchPoints || !('standalone' in navigator);
+open.then(() => $('nostore').hidden = !memory);
+
 // Offline use and home screen install, where the page is hosted on its own
 if (window.top === window && location.protocol === 'https:') navigator.serviceWorker?.register('sw.js').catch(() => {});
 skin();

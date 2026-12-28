@@ -14,6 +14,7 @@ button:focus-visible { outline: 3px solid var(--blue); outline-offset: 2px }
 
 #home { max-width: 860px; min-height: 100%; margin: auto; padding: clamp(28px, 7vh, 80px) 24px 40px }
 h1 { font-size: clamp(32px, 6vw, 48px); line-height: 1.05; letter-spacing: -.03em; margin: 0 }
+header h1 { margin-right: auto }
 header { display: flex; flex-wrap: wrap; gap: 16px 24px; align-items: center; justify-content: space-between; margin-bottom: 30px }
 #search { width: 100%; font: inherit; color: inherit; background: var(--key); border: 0; border-radius: 12px; min-height: 48px; padding: 0 16px; margin-bottom: 12px }
 #games { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr)); gap: 10px }
@@ -27,6 +28,7 @@ header { display: flex; flex-wrap: wrap; gap: 16px 24px; align-items: center; ju
 .main { flex: 1 1 220px; min-height: 56px; background: var(--blue); color: var(--on-blue); font-weight: 700; border-radius: 16px }
 .main.plain { background: var(--key); color: var(--ink) }
 .small { color: var(--dim); font-size: 14px }
+.note { background: var(--key); border-radius: 14px; padding: 14px 16px; margin: 0 0 14px; font-size: 16px }
 
 #play { position: fixed; inset: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
   display: grid; grid-template: "nav nav" auto "stage stage" minmax(0, 1fr) "left right" auto / 1fr 1fr;
