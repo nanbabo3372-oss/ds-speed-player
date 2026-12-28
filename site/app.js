@@ -3,7 +3,9 @@ const $ = id => document.getElementById(id);
 const on = (el, types, fn) => types.split(' ').forEach(t => el.addEventListener(t, fn, { passive: false }));
 
 // ---- Storage -------------------------------------------------------------------------------
-// games: {id, name, title, size, icon, played, blob}; saves and states: raw bytes by game id
+// games: {id, name, title, size, icon, played, blob}
+// saves: raw bytes by game id, and "id/meta" {time, synced}, "id/backup" raw bytes
+// states: "id/1" to "id/3" {data, time, shot}; older versions kept one state's raw bytes under "id"
 let memory = null; // Used when the browser refuses to store anything
 const open = new Promise((ok, no) => {
   const r = indexedDB.open('ds-emu', 1);
@@ -28,13 +30,74 @@ const all = async s => { await open; return memory ? [...memory[s].values()] : d
 const pref = (k, fallback) => { try { return JSON.parse(localStorage.getItem('ds-' + k)) ?? fallback; } catch { return fallback; } };
 const setPref = (k, v) => { try { localStorage.setItem('ds-' + k, JSON.stringify(v)); } catch {} };
 
+const when = time => time ? new Date(time).toLocaleString('ko-KR', { month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '예전에 저장함';
+const same = (a, b) => a && b && a.length === b.length && a.every((v, i) => v === b[i]);
+
+// ---- Save backup ---------------------------------------------------------------------------
+// Browsers may clear a page's storage, so in-game saves are also kept in the viewer's own private part of
+// this artifact's database. A head document names the finished set of parts, so a cut-off upload does no harm.
+const heads = new Map, PART = 180000;
+let cloud = null, uploading = Promise.resolve();
+const saved = new Map; // game id -> its save's meta, or null
+const setMeta = (id, meta) => { saved.set(id, meta); return put('saves', id + '/meta', meta); };
+const cloudKey = id => id.replace(/[^\w-]/g, '_');
+const limit = (promise, ms) => Promise.race([promise, new Promise((_, no) => setTimeout(() => no(new Error('timeout')), ms))]);
+const cloudReady = (async () => {
+  if (!window.claude?.use) return;
+  const [store, user] = await Promise.all([window.claude.use('db'), window.claude.use('user')]);
+  const me = store && await user?.id();
+  if (!me) return;
+  const base = store.doc(`data/users/${me}/saves`), found = await base.collection('heads').get();
+  found.docs.forEach(d => heads.set(d.id, d.data()));
+  cloud = base;
+})().catch(() => {});
+
+const pump = async (bytes, stream) => new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(stream)).arrayBuffer());
+
+async function cloudLoad(id) {
+  const key = cloudKey(id), head = heads.get(key);
+  const parts = await limit(Promise.all(Array.from({ length: head.parts }, (_, i) => cloud.collection('parts').doc(`${key}-${head.set}${i}`).get())), 15000);
+  const text = atob(parts.map(p => p.data().text).join(''));
+  const data = await pump(Uint8Array.from(text, c => c.charCodeAt(0)), new DecompressionStream('gzip'));
+  if (data.length !== head.size) throw new Error('size');
+  await put('saves', id, data);
+  await setMeta(id, { time: head.time, synced: head.time });
+  return data;
+}
+
+// Uploads run one after another. "force" is for when the player chose this device's save over the other one.
+const cloudStore = (id, force) => uploading = uploading.then(async () => {
+  await cloudReady;
+  const data = await get('saves', id), meta = await get('saves', id + '/meta');
+  if (!cloud || !data || !meta || meta.time === meta.synced) return;
+  const key = cloudKey(id), ref = cloud.collection('heads').doc(key), now = await limit(ref.get(), 15000), old = now.data();
+  if (old) heads.set(key, old);
+  if (!force && old && old.time !== meta.synced) return; // Another device saved since: ask when the game is opened
+  const zip = await pump(data, new CompressionStream('gzip'));
+  let text = '';
+  for (let i = 0; i < zip.length; i += 0x8000) text += String.fromCharCode(...zip.subarray(i, i + 0x8000));
+  text = btoa(text);
+  const head = { time: meta.time, size: data.length, parts: Math.ceil(text.length / PART), set: old?.set === 'a' ? 'b' : 'a' };
+  for (let i = 0; i < head.parts; i++) await limit(cloud.collection('parts').doc(`${key}-${head.set}${i}`).set({ text: text.slice(i * PART, (i + 1) * PART) }), 20000);
+  await limit(ref.set(head), 15000);
+  heads.set(key, head);
+  const latest = await get('saves', id + '/meta');
+  await setMeta(id, { ...latest, synced: head.time });
+}).catch(() => {}); // It is tried again at the next save or the next visit
+
+async function storeSave(id, data) {
+  const meta = await get('saves', id + '/meta');
+  await put('saves', id, data);
+  await setMeta(id, { time: Date.now(), synced: meta?.synced || 0 });
+}
+
 // ---- Small UI helpers ----------------------------------------------------------------------
 let toastTimer;
-function toast(text) {
+function toast(text, stay) {
   $('toast').textContent = text;
   $('toast').classList.add('on');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => $('toast').classList.remove('on'), 2600);
+  if (!stay) toastTimer = setTimeout(() => $('toast').classList.remove('on'), 2600);
 }
 
 function sheet(title, items) {
@@ -54,6 +117,28 @@ function sheet(title, items) {
 let picked;
 function pickFile(fn) { picked = fn; $('file').value = ''; $('file').click(); }
 $('file').onchange = () => { const f = $('file').files[0]; if (f) picked(f); };
+
+$('files').onchange = () => addGames([...$('files').files], false);
+$('dir').onchange = () => addGames([...$('dir').files].filter(f => /\.(nds|gba|zip)$/i.test(f.name) && f.name[0] !== '.'), true);
+
+function segment(root, key, value, pick) {
+  root.querySelectorAll('button').forEach(b => {
+    b.classList.toggle('on', b.dataset[key] === value);
+    b.setAttribute('aria-pressed', b.dataset[key] === value);
+    b.onclick = () => pick(b.dataset[key]);
+  });
+}
+
+const system = matchMedia('(prefers-color-scheme: dark)');
+function skin() {
+  const root = document.documentElement, chosen = pref('skin', null);
+  if (chosen) root.dataset.skin = chosen;
+  const now = chosen || (root.dataset.theme ? (root.dataset.theme === 'dark' ? 'black' : 'white') : system.matches ? 'black' : 'white');
+  document.querySelectorAll('.themes').forEach(el => segment(el, 'skin', now, v => { setPref('skin', v); skin(); }));
+}
+system.addEventListener('change', skin);
+const themeWatch = new MutationObserver(skin);
+themeWatch.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
 
 async function download(name, bytes) {
   const blob = new Blob([bytes], { type: 'application/octet-stream' });
@@ -114,47 +199,77 @@ async function describe(file) {
   return { ...game, id: `${text(0xC, 4)}-${sum}` };
 }
 
-async function addGame(file) {
-  toast('넣는 중…');
-  try {
-    if (/\.zip$/i.test(file.name)) file = await unzip(file) || file;
-    const game = await describe(file);
-    if (!game) return toast('DS 게임 파일(.nds)이 아니에요');
-    game.blob = file.slice();
-    game.played = Date.now();
+async function addGames(files, folder) {
+  if (!files.length) return folder && toast('폴더에 .nds 파일이 없어요');
+  const have = new Set((await all('games').catch(() => [])).map(g => g.id));
+  let added = 0, known = 0, bad = 0, full = null;
+  for (const [i, original] of files.entries()) {
+    toast(files.length > 1 ? `넣는 중… ${i + 1}/${files.length}` : '넣는 중…', true);
     try {
-      await put('games', game.id, game);
-      navigator.storage?.persist?.().catch(() => {});
-      toast('게임을 넣었어요');
-    } catch {
-      return sheet('저장 공간이 부족해요', ['게임을 기기에 저장하지 못했어요. 이번만 파일에서 바로 실행할 수는 있어요.',
-        { text: '이번만 실행', run: () => play(game) }, { text: '닫기' }]);
-    }
-    list();
-  } catch { toast('파일을 읽지 못했어요'); }
+      let file = original;
+      if (/\.zip$/i.test(file.name)) file = await unzip(file) || file;
+      const game = await describe(file);
+      if (!game) { bad++; continue; }
+      if (have.has(game.id) && files.length > 1) { known++; continue; }
+      game.blob = file.slice();
+      game.played = Date.now();
+      try { await put('games', game.id, game); } catch { full = game; break; }
+      have.add(game.id);
+      added++;
+    } catch { bad++; }
+  }
+  navigator.storage?.persist?.().catch(() => {});
+  await list();
+  toast([added && `게임 ${added}개를 넣었어요`, known && `${known}개는 이미 있어요`, bad && `${bad}개는 DS 게임이 아니거나 읽지 못했어요`].filter(Boolean).join(', ') || '넣은 게임이 없어요');
+  if (full) sheet('저장 공간이 부족해요', [`'${full.title}'부터는 기기에 저장하지 못했어요. 이번만 파일에서 바로 실행할 수는 있어요.`,
+    { text: '이번만 실행', run: () => play(full) }, { text: '닫기' }]);
 }
 
 async function list() {
   let games = [];
   try { games = await all('games'); } catch { toast('저장된 게임을 읽지 못했어요'); }
+  for (const g of games) {
+    let meta = await get('saves', g.id + '/meta').catch(() => null);
+    if (!meta && await get('saves', g.id).catch(() => null)) {
+      meta = { time: g.played, synced: 0 }; // From before saves had dates
+      await setMeta(g.id, meta).catch(() => {});
+    }
+    saved.set(g.id, meta || null);
+  }
   games.sort((a, b) => b.played - a.played);
   $('empty').hidden = games.length > 0;
+  $('search').hidden = games.length < 7;
   $('games').replaceChildren(...games.map(g => {
     const row = document.createElement('div'), go = document.createElement('button'), more = document.createElement('button');
     const icon = document.createElement('canvas'), text = document.createElement('div'), title = document.createElement('strong'), info = document.createElement('span');
     row.className = 'game'; go.className = 'open';
+    row.dataset.name = g.title.toLowerCase();
     icon.width = icon.height = 32;
     if (g.icon) icon.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(g.icon), 32, 32), 0, 0);
     title.textContent = g.title;
-    info.textContent = g.size < 1048576 ? '1MB 미만' : `${Math.round(g.size / 1048576)}MB`;
+    const time = saved.get(g.id)?.time || heads.get(cloudKey(g.id))?.time;
+    info.textContent = time ? `저장 기록 ${when(time)}` : '저장 기록 없음';
     text.append(title, info);
     go.append(icon, text);
-    go.onclick = () => play(g);
+    go.onclick = () => choose(g);
     more.textContent = '관리';
     more.onclick = () => manage(g);
     row.append(go, more);
     return row;
   }));
+  find();
+}
+const find = () => { const q = $('search').hidden ? '' : $('search').value.trim().toLowerCase(); document.querySelectorAll('.game').forEach(r => r.hidden = !r.dataset.name.includes(q)); };
+$('search').oninput = find;
+
+// Open a game, asking first if this device and the backup both have progress the other lacks
+function choose(g) {
+  const meta = saved.get(g.id), head = heads.get(cloudKey(g.id));
+  if (!meta || !head || head.time === meta.synced) return play(g);
+  if (meta.time === meta.synced) return play(g, true);
+  sheet('저장 기록이 두 개예요', ['다른 곳에서 저장한 기록이 이 기기의 기록과 달라요. 어느 쪽으로 이어서 할까요? 고르지 않은 기록은 지워져요.',
+    { text: `이 기기 (${when(meta.time)})`, run: () => { play(g); cloudStore(g.id, true); } },
+    { text: `백업된 기록 (${when(head.time)})`, run: () => play(g, true) }, { text: '취소' }]);
 }
 
 async function exportSave(g) {
@@ -170,7 +285,9 @@ function importSave(g, after) {
     if (data.length < 512 || data.length > 0x800000 || data.length & (data.length - 1)) return toast('세이브 파일(.sav)이 아닌 것 같아요');
     const old = await get('saves', g.id);
     if (old) await put('saves', g.id + '/backup', old);
-    await put('saves', g.id, data);
+    await storeSave(g.id, data);
+    cloudStore(g.id);
+    list();
     toast('세이브를 불러왔어요');
     after?.();
   });
@@ -184,9 +301,11 @@ function manage(g) {
       { text: '삭제', danger: true, run: async () => { await del('games', g.id); list(); } }, { text: '취소' }]) },
     { text: '닫기' }]);
 }
-$('add').onclick = () => pickFile(addGame);
+$('add').onclick = () => { $('files').value = ''; $('files').click(); };
+$('folder').onclick = () => { $('dir').value = ''; $('dir').click(); };
+$('folder').hidden = !('webkitdirectory' in HTMLInputElement.prototype);
 on(document, 'dragover', e => e.preventDefault());
-on(document, 'drop', e => { e.preventDefault(); if (!game && e.dataTransfer.files[0]) addGame(e.dataTransfer.files[0]); });
+on(document, 'drop', e => { e.preventDefault(); if (!game && e.dataTransfer.files[0]) addGames([...e.dataTransfer.files], false); });
 
 // ---- Playing -------------------------------------------------------------------------------
 let game, worker, audio, volume, wake, speed = 1, waiting = new Map, nextId = 0, frame, drawing = false;
@@ -213,23 +332,33 @@ async function startAudio(port) {
 }
 
 let audioNode;
-async function play(g) {
+async function play(g, fromCloud) {
   if (game) return;
   game = g;
   frame = null;
   $('home').hidden = true;
   $('play').hidden = false;
+  layout();
   $('stat').textContent = '';
   contexts.forEach(c => c.fillRect(0, 0, 256, 192));
   setSpeed(1);
   const pipe = new MessageChannel();
   const sound = startAudio(pipe.port1).then(n => audioNode = n).catch(() => toast('소리를 켜지 못했어요'));
   try {
-    const save = await get('saves', g.id);
+    let save = await get('saves', g.id);
     if (save) await put('saves', g.id + '/backup', save);
+    if (!save && !heads.size) await limit(cloudReady, 5000).catch(() => {});
+    if ((fromCloud || !save) && heads.has(cloudKey(g.id))) {
+      try { save = await cloudLoad(g.id); }
+      catch {
+        if (game !== g) return;
+        stop();
+        return sheet('저장 기록을 불러오지 못했어요', ['백업된 저장 기록이 있는데 지금은 받아오지 못했어요. 인터넷 연결을 확인하고 다시 해 주세요.', { text: '다시 하기', run: () => play(g, fromCloud) }, { text: '닫기' }]);
+      }
+    }
     if (game !== g) return;
     worker = new Worker('worker.js');
-    worker.onmessage = receive;
+    worker.onmessage = e => { if (game === g) receive(e); };
     worker.onerror = e => crash(e.message || '에뮬레이터를 불러오지 못했어요');
     send('start', { rom: g.blob, name: g.name, save, port: pipe.port2 }, [pipe.port2]);
   } catch (e) { crash(String(e?.message || e)); }
@@ -244,7 +373,7 @@ function receive({ data }) {
     frame = data;
     if (!drawing) { drawing = true; requestAnimationFrame(draw); }
   }
-  else if (data.type === 'save') put('saves', game.id, data.data).catch(() => toast('세이브를 기기에 저장하지 못했어요. 메뉴에서 내보내 두세요'));
+  else if (data.type === 'save') keepSave(game.id, data.data);
   else if (data.type === 'reply') { waiting.get(data.id)?.(data.data); waiting.delete(data.id); }
   else if (data.type === 'stats') {
     $('stat').textContent = speed > 1 ? `실제 ${data.speed.toFixed(1)}배` : data.speed < 0.95 ? `${Math.round(data.speed * 100)}% 속도` : '';
@@ -255,6 +384,15 @@ function receive({ data }) {
     }
   }
   else if (data.type === 'crash') crash(data.text);
+}
+
+// A game writes its save bit by bit, so report and back it up once it has been quiet for a moment
+let saveTimer, saving = Promise.resolve();
+function keepSave(id, data) {
+  saving = saving.then(() => storeSave(id, data)).then(() => {
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => { toast('게임 저장 기록을 보관했어요'); cloudStore(id); }, 2000);
+  }).catch(() => toast('세이브를 기기에 저장하지 못했어요. 메뉴에서 내보내 두세요'));
 }
 
 function draw() {
@@ -286,6 +424,7 @@ function stop() {
   wake = null;
   held.clear();
   pointers.clear();
+  if (editing) endEdit();
   $('play').hidden = true;
   $('home').hidden = false;
   list();
@@ -293,7 +432,9 @@ function stop() {
 
 async function leave() {
   const g = game, data = await Promise.race([ask('flush'), new Promise(ok => setTimeout(ok, 1500))]);
-  if (g && data) await put('saves', g.id, data).catch(() => {});
+  await saving;
+  if (g && data && !same(data, await get('saves', g.id).catch(() => null))) await storeSave(g.id, data).catch(() => {});
+  if (g) cloudStore(g.id);
   if (game === g) stop();
 }
 
@@ -311,11 +452,12 @@ $('speeds').onclick = e => { if (e.target.dataset.speed) setSpeed(+e.target.data
 function layout() {
   $('play').dataset.layout = pref('layout', 'stack');
   $('play').classList.toggle('nopad', !pref('pad', true));
+  $('play').classList.toggle('joy', pref('stick', 'cross') === 'joy');
   $('stage').classList.toggle('sharp', pref('sharp', true));
+  arrange();
 }
-layout();
 
-const resume = () => { if (game && !document.hidden) { send('resume'); audio?.resume(); } };
+const resume = () => { if (game && !document.hidden && !editing && !$('sheet').open) { send('resume'); audio?.resume(); } };
 $('sheet').addEventListener('close', resume);
 $('exit').onclick = () => { send('pause'); sheet('게임을 나갈까요?', ['게임 안에서 저장하지 않은 진행은 사라져요.', { text: '나가기', danger: true, run: leave }, { text: '계속하기' }]); };
 
@@ -331,20 +473,153 @@ $('menu').onclick = async () => {
   Object.assign(range, { type: 'range', id: 'volume', min: 0, max: 1, step: 0.05, value: pref('volume', 1) });
   range.oninput = () => { setPref('volume', +range.value); if (volume) volume.gain.value = +range.value; };
   label.append('음량', range);
-  const has = await get('states', g.id).catch(() => null);
+  const themes = document.querySelector('.themes').cloneNode(true);
   sheet('메뉴', [
-    { text: '지금 상태 저장', run: async () => {
-      const data = await ask('saveState');
-      try { if (!data) throw 0; await put('states', g.id, data); toast('지금 상태를 저장했어요'); } catch { toast('상태를 저장하지 못했어요'); }
-    } },
-    has && { text: '저장한 상태 불러오기', run: async () => toast(await ask('loadState', { data: has }) ? '불러왔어요' : '저장한 상태를 불러오지 못했어요') },
     label,
+    themes,
+    { text: '버튼 위치 바꾸기', run: startEdit },
     toggle('화면 배치', 'layout', [['stack', '위아래'], ['side', '나란히'], ['touch', '아래 화면 크게']], pref('layout', 'stack')),
     toggle('화면 느낌', 'sharp', [[true, '선명하게'], [false, '부드럽게']], pref('sharp', true)),
     toggle('화면 버튼', 'pad', [[true, '보이기'], [false, '숨기기 (게임패드용)']], pref('pad', true)),
     { text: '세이브 내보내기', run: () => exportSave(g) },
     { text: '계속하기' }]);
+  skin();
 };
+
+// ---- Save states: three slots per game -----------------------------------------------------
+function picture() {
+  const c = document.createElement('canvas'), gba = $('play').classList.contains('gba');
+  c.width = 192; c.height = 288;
+  const x = c.getContext('2d');
+  x.fillRect(0, 0, 192, 288);
+  if (gba) x.drawImage($('top'), 0, 80, 192, 128);
+  else { x.drawImage($('top'), 0, 0, 192, 144); x.drawImage($('bottom'), 0, 144, 192, 144); }
+  return c.toDataURL('image/jpeg', .8);
+}
+
+$('states').onclick = async () => {
+  send('pause');
+  const g = game, old = await get('states', g.id).catch(() => null);
+  if (old) { // Move the single state of older versions into the first slot
+    try { if (!await get('states', g.id + '/1')) await put('states', g.id + '/1', { data: old, time: 0, shot: null }); await del('states', g.id); } catch {}
+  }
+  const slots = await Promise.all([1, 2, 3].map(n => get('states', `${g.id}/${n}`).catch(() => null)));
+  if (game !== g) return;
+  const back = { text: '취소', stay: true, run: () => $('states').onclick() };
+  const save = async n => {
+    const shot = picture(), data = await ask('saveState');
+    try { if (!data) throw 0; await put('states', `${g.id}/${n}`, { data, time: Date.now(), shot }); toast(`${n}번 칸에 저장했어요`); }
+    catch { toast('상태를 저장하지 못했어요. 저장 공간을 확인해 주세요'); }
+  };
+  sheet('상태 저장', [...slots.map((slot, i) => {
+    const n = i + 1, row = document.createElement('div'), pic = document.createElement(slot?.shot ? 'img' : 'i'), side = document.createElement('div');
+    const name = document.createElement('strong'), time = document.createElement('span'), buttons = document.createElement('div');
+    row.className = 'slot';
+    if (slot?.shot) { pic.src = slot.shot; pic.alt = ''; }
+    name.textContent = `${n}번 칸`;
+    time.textContent = slot ? when(slot.time) : '비어 있음';
+    const button = (text, run, cls) => { const b = document.createElement('button'); b.textContent = text; b.className = cls || ''; b.onclick = run; buttons.append(b); };
+    if (slot) button('불러오기', () => sheet(`${n}번 칸을 불러올까요?`, ['지금 진행하던 곳은 사라지고, 저장한 순간으로 돌아가요.',
+      { text: '불러오기', run: async () => toast(await ask('loadState', { data: slot.data }) ? '불러왔어요' : '저장한 상태를 불러오지 못했어요') }, back]), 'go');
+    button(slot ? '덮어쓰기' : '여기에 저장', slot ? () => sheet(`${n}번 칸에 덮어쓸까요?`, [`${when(slot.time)} 상태가 지금 상태로 바뀌어요.`, { text: '덮어쓰기', danger: true, run: () => save(n) }, back])
+      : () => { $('sheet').close(); save(n); });
+    if (slot) button('지우기', () => sheet(`${n}번 칸을 지울까요?`, ['지우면 되돌릴 수 없어요.', { text: '지우기', danger: true, stay: true, run: async () => { await del('states', `${g.id}/${n}`).catch(() => {}); $('states').onclick(); } }, back]), 'danger');
+    side.append(name, time, buttons);
+    row.append(pic, side);
+    return row;
+  }), { text: '계속하기' }]);
+};
+
+// ---- Moving the buttons --------------------------------------------------------------------
+// Each orientation keeps its own places: centre as a fraction of the play area, and size
+let editing = null, selected = null, dragging = null;
+const movable = [...document.querySelectorAll('[data-move]')];
+const placeKey = () => innerWidth > innerHeight ? 'places-wide' : 'places-tall';
+const places = () => editing ? editing.places : pref(placeKey(), {});
+
+function arrange() {
+  if ($('play').hidden) return;
+  const now = places(), area = $('play').getBoundingClientRect();
+  $('play').style.setProperty('--fade', editing ? editing.fade : pref('fade', 1));
+  movable.forEach(el => { el.style.translate = ''; el.style.scale = ''; });
+  const homes = movable.map(el => el.getBoundingClientRect());
+  movable.forEach((el, i) => {
+    const p = now[el.dataset.move], r = homes[i];
+    if (!p || !r.width) return;
+    const fit = (at, size, room) => { const half = Math.min(size * p.s, room) / 2; return Math.max(half, Math.min(room - half, at * room)); };
+    el.style.scale = p.s;
+    el.style.translate = `${fit(p.x, r.width, area.width) + area.x - r.x - r.width / 2}px ${fit(p.y, r.height, area.height) + area.y - r.y - r.height / 2}px`;
+  });
+}
+
+function place(el) {
+  const r = el.getBoundingClientRect(), a = $('play').getBoundingClientRect();
+  return { s: 1, ...editing.places[el.dataset.move], x: (r.x + r.width / 2 - a.x) / a.width, y: (r.y + r.height / 2 - a.y) / a.height };
+}
+
+function choosePart(el) {
+  selected = el;
+  movable.forEach(m => m.classList.toggle('sel', m === el));
+  $('edit-name').textContent = el ? el.dataset.move : '옮길 버튼을 끌어 보세요';
+  $('edit-size').disabled = !el;
+  $('edit-size').value = el ? editing.places[el.dataset.move]?.s ?? 1 : 1;
+}
+
+function startEdit() {
+  setPref('pad', true);
+  editing = { key: placeKey(), places: { ...pref(placeKey(), {}) }, fade: pref('fade', 1), stick: pref('stick', 'cross') };
+  $('edit-fade').value = editing.fade;
+  $('play').classList.add('editing');
+  $('editbar').hidden = false;
+  layout();
+  choosePart(null);
+  showStick();
+}
+function showStick() {
+  segment($('sticks'), 'stick', editing.stick, v => { editing.stick = v; showStick(); });
+  $('play').classList.toggle('joy', editing.stick === 'joy');
+}
+function endEdit() {
+  choosePart(null);
+  editing = dragging = null;
+  $('play').classList.remove('editing');
+  $('editbar').hidden = true;
+  layout();
+}
+$('edit-size').oninput = () => {
+  if (!selected) return;
+  editing.places[selected.dataset.move] = { ...place(selected), s: +$('edit-size').value };
+  arrange();
+};
+$('edit-fade').oninput = () => { editing.fade = +$('edit-fade').value; arrange(); };
+$('edit-reset').onclick = () => { editing.places = {}; editing.fade = 1; $('edit-fade').value = 1; arrange(); choosePart(null); };
+$('edit-cancel').onclick = () => { endEdit(); resume(); };
+$('edit-done').onclick = () => {
+  setPref(editing.key, editing.places); setPref('fade', editing.fade); setPref('stick', editing.stick);
+  endEdit(); resume(); toast('버튼 위치를 저장했어요');
+};
+on($('play'), 'pointerdown', e => {
+  const el = editing && !dragging && e.target.closest('[data-move]');
+  if (!el) return;
+  e.preventDefault();
+  try { e.target.releasePointerCapture(e.pointerId); } catch {}
+  choosePart(el);
+  const p = place(el), a = $('play').getBoundingClientRect();
+  dragging = { id: e.pointerId, el, p, dx: p.x * a.width - e.clientX, dy: p.y * a.height - e.clientY };
+});
+on(window, 'pointermove', e => {
+  if (dragging?.id !== e.pointerId) return;
+  const a = $('play').getBoundingClientRect(), { el, p, dx, dy } = dragging;
+  editing.places[el.dataset.move] = { ...p, x: (e.clientX + dx) / a.width, y: (e.clientY + dy) / a.height };
+  arrange();
+});
+on(window, 'pointerup pointercancel', e => { if (dragging?.id === e.pointerId) { editing.places[dragging.el.dataset.move] &&= place(dragging.el); dragging = null; } });
+on(window, 'resize', () => {
+  // Turning the device while editing goes on with the other orientation's places
+  if (editing && editing.key !== placeKey()) { setPref(editing.key, editing.places); editing.key = placeKey(); editing.places = { ...pref(editing.key, {}) }; dragging = null; choosePart(null); }
+  arrange();
+});
+layout();
 
 on(document, 'visibilitychange', () => {
   if (!game) return;
@@ -389,6 +664,7 @@ function keysAt(x, y, zone) {
 }
 
 on($('play'), 'pointerdown', e => {
+  if (editing) return;
   const zone = e.target.closest('#dpad') ? 'dpad' : e.target.closest('.btn') ? 'btn' : null;
   if (!zone) return;
   e.preventDefault();
@@ -398,7 +674,7 @@ on($('play'), 'pointerdown', e => {
 });
 on(window, 'pointermove', e => { const zone = pointers.get(e.pointerId); if (zone) hold('p' + e.pointerId, keysAt(e.clientX, e.clientY, zone)); });
 on(window, 'pointerup pointercancel', e => { if (pointers.delete(e.pointerId)) hold('p' + e.pointerId, []); });
-on($('play'), 'touchstart touchmove', e => { if (!e.target.closest('nav')) e.preventDefault(); });
+on($('play'), 'touchstart touchmove', e => { if (!e.target.closest('nav, #editbar')) e.preventDefault(); });
 on($('play'), 'contextmenu', e => e.preventDefault());
 
 let pen = null;
@@ -406,14 +682,14 @@ const touch = (e, down) => {
   const r = $('bottom').getBoundingClientRect(), at = (v, a, n, m) => Math.max(0, Math.min(m - 1, Math.floor((v - a) / n * m)));
   send('touch', { x: at(e.clientX, r.x, r.width, 256), y: at(e.clientY, r.y, r.height, 192), down });
 };
-on($('bottom'), 'pointerdown', e => { if (pen !== null) return; e.preventDefault(); pen = e.pointerId; try { $('bottom').setPointerCapture(pen); } catch {} touch(e, 1); });
+on($('bottom'), 'pointerdown', e => { if (pen !== null || editing) return; e.preventDefault(); pen = e.pointerId; try { $('bottom').setPointerCapture(pen); } catch {} touch(e, 1); });
 on($('bottom'), 'pointermove', e => { if (e.pointerId === pen) touch(e, 1); });
 on($('bottom'), 'pointerup pointercancel', e => { if (e.pointerId === pen) { pen = null; touch(e, 0); } });
 
 const keymap = { KeyX: 0, KeyZ: 1, ShiftRight: 2, Backspace: 2, Enter: 3, ArrowRight: 4, ArrowLeft: 5, ArrowUp: 6, ArrowDown: 7, KeyW: 8, KeyQ: 9, KeyS: 10, KeyA: 11 };
 const down = new Set;
 on(window, 'keydown keyup', e => {
-  if (!game || $('sheet').open) return;
+  if (!game || $('sheet').open || editing) return;
   if (e.type === 'keydown' && !e.repeat && /^Digit[1-4]$/.test(e.code)) return setSpeed(+e.code.slice(5));
   if (!(e.code in keymap)) return;
   e.preventDefault();
@@ -425,7 +701,7 @@ on(window, 'blur', () => { down.clear(); hold('keyboard', []); });
 const padmap = [1, 0, 11, 10, 9, 8, null, null, 2, 3, null, null, 6, 7, 5, 4];
 let trigger = false;
 setInterval(() => {
-  if (!game || !navigator.getGamepads) return;
+  if (!game || editing || !navigator.getGamepads) return;
   const pad = [...navigator.getGamepads()].find(p => p?.connected);
   if (!pad) return;
   const keys = padmap.filter((k, i) => k !== null && pad.buttons[i]?.pressed), [x = 0, y = 0] = pad.axes;
@@ -439,5 +715,13 @@ setInterval(() => {
 
 // Offline use and home screen install, where the page is hosted on its own
 if (window.top === window && location.protocol === 'https:') navigator.serviceWorker?.register('sw.js').catch(() => {});
+skin();
 list();
+cloudReady.then(async () => {
+  if (!cloud) return;
+  $('where').textContent = '고른 게임은 이 기기 안에만 복사돼요. 게임 안에서 한 저장은 이 기기와 내 Claude 계정의 비공개 공간에 함께 보관돼요.';
+  if (!game) await list();
+  // Finish backups that were cut off last time
+  for (const [id, meta] of saved) if (meta && meta.time !== meta.synced) cloudStore(id);
+});
 }

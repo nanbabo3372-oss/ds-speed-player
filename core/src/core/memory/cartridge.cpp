@@ -201,7 +201,12 @@ void CartridgeNds::saveState(FILE *file) {
 void CartridgeNds::loadState(FILE *file) {
     // Read state data from the file
     fread(&saveSize, sizeof(saveSize), 1, file);
-    if (saveSize > 0) fread(save, 1, saveSize, file);
+    if (saveSize > 0) {
+        // The state's save can be larger than the current one
+        delete[] save;
+        save = new uint8_t[saveSize];
+        fread(save, 1, saveSize, file);
+    }
     fread(&cmdMode, sizeof(cmdMode), 1, file);
     fread(encTable, 4, sizeof(encTable) / 4, file);
     fread(encCode, 4, sizeof(encCode) / 4, file);
@@ -917,7 +922,12 @@ void CartridgeGba::saveState(FILE *file) {
 void CartridgeGba::loadState(FILE *file) {
     // Read state data from the file
     fread(&saveSize, sizeof(saveSize), 1, file);
-    if (saveSize > 0) fread(save, 1, saveSize, file);
+    if (saveSize > 0) {
+        // The state's save can be larger than the current one
+        delete[] save;
+        save = new uint8_t[saveSize];
+        fread(save, 1, saveSize, file);
+    }
     fread(&eepromCount, sizeof(eepromCount), 1, file);
     fread(&eepromCmd, sizeof(eepromCmd), 1, file);
     fread(&eepromData, sizeof(eepromData), 1, file);
