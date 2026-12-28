@@ -109,7 +109,8 @@ void Interpreter::init() {
 
 void Interpreter::directBoot() {
     // Prepare to directly boot a ROM
-    setCpsr(0x000000DF); // System, interrupts off
+    setCpsr(0x000000DF);
+    if (core->gbaMode) setCpsr(0x0000001F); // The GBA BIOS starts games with interrupts on // System, interrupts off
     registers.r[15] = core->gbaMode ? 0x8000000 : entryAddr;
     registers.r[14] = registers.r[15];
     registers.r[12] = registers.r[15];
@@ -403,6 +404,8 @@ int Interpreter::handleHleIrq() {
     *registers[14] = *registers[15] + ((*spsr & BIT(5)) ? 2 : 0);
     stmdbW((13 << 16) | BIT(0) | BIT(1) | BIT(2) | BIT(3) | BIT(12) | BIT(14));
 
+    if (core->gbaMode) core->memory.gbaBiosAddr = 0x13C;
+
     // Set the return address to the special HLE BIOS opcode amd jump to the interrupt handler
     *registers[14] = arm7 ? 0x00000000 : 0xFFFF0000;
     *registers[15] = core->memory.read<uint32_t>(arm7, arm7 ? 0x3FFFFFC : (core->cp15.dtcmAddr + 0x3FFC));
@@ -418,6 +421,7 @@ int Interpreter::finishHleIrq() {
     // Pop registers from the stack, jump to the return address, and restore the mode
     ldmiaW((13 << 16) | BIT(0) | BIT(1) | BIT(2) | BIT(3) | BIT(12) | BIT(14));
     *registers[15] = *registers[14] - 4;
+    if (core->gbaMode) core->memory.gbaBiosAddr = 0x144;
     if (spsr) setCpsr(*spsr);
     flushPipeline();
     return 3;
@@ -463,4 +467,12 @@ void Interpreter::writePostFlg(uint8_t value) {
     // Write to the unclearable POSTFLG bit (with an extra writable bit on ARM9)
     postFlg |= value & 0x01;
     if (!arm7) postFlg = (postFlg & ~0x02) | (value & 0x02);
+}
+
+int Interpreter::hookReturn() {
+    uint32_t address = *registers[14];
+    cpsr = (cpsr & ~BIT(5)) | ((address & BIT(0)) << 5);
+    *registers[15] = address;
+    flushPipeline();
+    return 3;
 }

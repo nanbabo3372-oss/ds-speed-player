@@ -155,6 +155,7 @@ bool SaveStates::loadState() {
     core->timers[1].loadState(file);
     core->wifi.loadState(file);
     core->seqPlayer.loadState(file);
+    if (core->gbaMode) core->gbaPlayer.loaded();
     fclose(file);
     return true;
 }

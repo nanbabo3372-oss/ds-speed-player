@@ -44,6 +44,9 @@ public:
     void runGbaSample();
     void runSample();
     void gbaFifoTimer(int timer);
+    void mixGba(int32_t *left, int32_t *right);
+    void setGbaSamples(int8_t a, int8_t b) { gbaSampleA = a; gbaSampleB = b; }
+    void copyGba(const Spu &spu);
 
     uint8_t readGbaSoundCntL(int channel);
     uint16_t readGbaSoundCntH(int channel);
@@ -141,4 +144,5 @@ private:
 
     void pushSample(int16_t sampleLeft, int16_t sampleRight);
     void startChannel(int channel);
+    Spu *getMirror();
 };

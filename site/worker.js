@@ -1,7 +1,8 @@
 // Runs one game. The page starts a fresh worker each time and talks to it with messages.
 importScripts('noods.js');
 
-const FPS = 59.8261, RATE = 32728.5; // DS frame rate and audio rate
+const RATE = 32728.5; // Audio rate
+let FPS = 59.8261; // The DS's frame rate
 const SAVE = '/data/saves/game.sav', STATE = '/data/states/game.noo';
 let m, audioPort, running = false, speed = 1, last = 0, debt = 0, audioDebt = 0;
 let frames = 0, busy = 0, skip = 0, statTime = 0, saveTime = 0, timer = 0;
@@ -105,6 +106,7 @@ const handlers = {
       if (save) mod.FS.writeFile(SAVE, save);
       const error = mod.ccall('emu_load', 'number', ['string'], ['/rom/' + name]);
       if (error) throw new Error('이 파일은 실행할 수 없어요. 게임 파일이 맞는지 확인해 주세요.');
+      if (mod._emu_is_gba()) FPS = 59.7275;
       m = mod;
       postMessage({ type: 'ready' });
       resume();

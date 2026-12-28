@@ -22,17 +22,38 @@ static std::vector<int16_t> pending; // Fast audio for games without a known sou
 static int blend; // 0 = real SPU, 256 = music player
 static int tail[128][2];
 
+static int32_t held[2]; // The GBA player's last sample
+static int owed; // Audio that was asked for before the GBA player had it
+
+static bool hasDriver() { return core->gbaMode ? core->gbaPlayer.detected() : core->seqPlayer.detected(); }
 static int clip(int v) { return std::max(-0x8000, std::min(0x7FFF, v)); }
 
 static void sink(void *, int left, int right, int rawLeft, int rawRight) {
     SeqPlayer &seq = core->seqPlayer;
     if (speed > 1) {
         // Fast-forwarded output is only useful when music can't be played separately
-        if (!seq.detected()) {
+        if (!hasDriver()) {
             pending.push_back(left);
             pending.push_back(right);
         }
         return;
+    }
+
+    // GBA games go back to the real output as soon as it's in order again
+    if (core->gbaMode) {
+        GbaPlayer &gba = core->gbaPlayer;
+        if (gba.diverged() && gba.detected()) {
+            if (gba.step(&held[0], &held[1])) blend = 256;
+            left = held[0];
+            right = held[1];
+        }
+        else if (blend > 0) {
+            // Drain what's left of the player's output while fading over
+            gba.step(&held[0], &held[1]);
+            blend--;
+            left = (left * (256 - blend) + held[0] * blend) / 256;
+            right = (right * (256 - blend) + held[1] * blend) / 256;
+        }
     }
 
     // At normal speed the music player follows along silently. After a fast-forward it stays
@@ -80,8 +101,9 @@ API void emu_speed(int value) {
     if (!core || value == speed) return;
     speed = value;
     Settings::frameskip = value - 1;
-    core->seqPlayer.setFast(value > 1);
+    core->gbaMode ? core->gbaPlayer.setFast(value > 1) : core->seqPlayer.setFast(value > 1);
     if (value > 1) blend = 256;
+    owed = 0;
     pending.clear();
 }
 
@@ -110,6 +132,16 @@ API void emu_fill(int count) {
             seq.step(&l, &r);
             audio.push_back(clip(l));
             audio.push_back(clip(r));
+        }
+        return;
+    }
+
+    if (hasDriver()) { // GBA
+        owed = std::min(owed + count, 4000);
+        while (owed > 0 && core->gbaPlayer.step(&held[0], &held[1])) {
+            audio.push_back(clip(held[0]));
+            audio.push_back(clip(held[1]));
+            owed--;
         }
         return;
     }
@@ -155,6 +187,10 @@ API int emu_save_state() { return core->saveStates.saveState(); }
 
 API int emu_load_state() {
     if (core->saveStates.checkState() != STATE_SUCCESS || !core->saveStates.loadState()) return 0;
+    if (core->gbaMode) {
+        core->gbaPlayer.setFast(speed > 1);
+        return 1;
+    }
     core->seqPlayer.setFast(speed > 1);
     if (core->seqPlayer.diverged()) blend = 256;
     return 1;
@@ -162,12 +198,14 @@ API int emu_load_state() {
 
 // Which sound path is in use: 0 = real SPU, 1 = music player, 2 = fallback
 API int emu_sound_mode() {
-    if (!core->seqPlayer.detected()) return speed > 1 ? 2 : 0;
+    if (!hasDriver()) return speed > 1 ? 2 : 0;
+    if (core->gbaMode) return speed > 1 || core->gbaPlayer.diverged();
     return speed > 1 || core->seqPlayer.diverged();
 }
-API int emu_has_driver() { return core->seqPlayer.detected(); }
+API int emu_has_driver() { return hasDriver(); }
 API uint32_t emu_ticks(int player) { return core->seqPlayer.tickCount[player]; }
 API uint32_t emu_notes() { return core->seqPlayer.noteCount; }
+API uint32_t emu_gba_mixes() { return core->gbaPlayer.mainCount; }
 
 #ifndef __EMSCRIPTEN__
 API Core *emu_core() { return core; }

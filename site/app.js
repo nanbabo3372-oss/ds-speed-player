@@ -221,6 +221,7 @@ async function describe(file) {
   const view = new DataView(head.buffer), text = (a, n) => String.fromCharCode(...head.subarray(a, a + n)).replace(/[^ -~]+/g, '').trim();
   const sum = head.reduce((h, b) => Math.imul(h ^ b, 16777619) >>> 0, 2166136261).toString(16);
   const game = { name: gba ? 'game.gba' : 'game.nds', title: file.name.replace(/\.\w+$/, ''), size: file.size, icon: null };
+  if (gba && head[0xB2] !== 0x96) return null; // Every GBA header has this byte
   if (gba) return { ...game, id: `${text(0xAC, 4)}-${sum}` };
   // An NDS header points at both programs, and they must lie inside the file
   if (view.getUint32(0x20, true) >= file.size || view.getUint32(0x30, true) >= file.size || !view.getUint32(0x2C, true)) return null;
@@ -238,7 +239,7 @@ async function describe(file) {
 }
 
 async function addGames(files, folder) {
-  if (!files.length) return folder && toast('폴더에 .nds 파일이 없어요');
+  if (!files.length) return folder && toast('폴더에 .nds나 .gba 파일이 없어요');
   const have = new Set((await all('games').catch(() => [])).filter(g => g.chunks).map(g => g.id));
   let added = 0, known = 0, bad = 0, full = null;
   for (const [i, original] of files.entries()) {
@@ -263,11 +264,12 @@ async function addGames(files, folder) {
   }
   navigator.storage?.persist?.().catch(() => {});
   await list();
-  toast([added && `게임 ${added}개를 넣었어요`, known && `${known}개는 이미 있어요`, bad && `${bad}개는 DS 게임이 아니거나 읽지 못했어요`].filter(Boolean).join(', ') || '넣은 게임이 없어요');
+  toast([added && `게임 ${added}개를 넣었어요`, known && `${known}개는 이미 있어요`, bad && `${bad}개는 게임 파일이 아니거나 읽지 못했어요`].filter(Boolean).join(', ') || '넣은 게임이 없어요');
   if (full) sheet('저장 공간이 부족해요', [`'${full.title}'부터는 기기에 저장하지 못했어요. 이번만 파일에서 바로 실행할 수는 있어요.`,
     { text: '이번만 실행', run: () => play(full) }, { text: '닫기' }]);
 }
 
+const isGba = g => /\.gba$/.test(g.name);
 async function list() {
   let games = [];
   try { games = await all('games'); } catch { toast('저장된 게임을 읽지 못했어요'); }
@@ -288,11 +290,14 @@ async function list() {
     row.className = 'game'; go.className = 'open';
     row.dataset.name = g.title.toLowerCase();
     icon.width = icon.height = 32;
-    if (g.icon) icon.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(g.icon), 32, 32), 0, 0);
+    const x = icon.getContext('2d');
+    if (g.icon) x.putImageData(new ImageData(new Uint8ClampedArray(g.icon), 32, 32), 0, 0);
     title.textContent = g.title;
     const time = saved.get(g.id)?.time || heads.get(cloudKey(g.id))?.time;
     info.textContent = time ? `저장 기록 ${when(time)}` : '저장 기록 없음';
+    if (isGba(g)) icon.className = 'none';
     text.append(title, info);
+    if (isGba(g)) { const tag = document.createElement('b'); tag.className = 'tag'; tag.textContent = 'GBA'; go.append(tag); }
     go.append(icon, text);
     go.onclick = () => choose(g);
     more.textContent = '관리';
@@ -381,6 +386,7 @@ async function play(g, fromCloud) {
   frame = null;
   $('home').hidden = true;
   $('play').hidden = false;
+  $('play').classList.toggle('gba', isGba(g));
   layout();
   $('stat').textContent = '';
   contexts.forEach(c => c.fillRect(0, 0, 256, 192));
@@ -415,7 +421,7 @@ async function play(g, fromCloud) {
         { text: '파일 고르기', run: () => $('add').click() }, { text: '닫기' }]);
     }
     if (game !== g) return;
-    worker = new Worker('worker.js?v=2');
+    worker = new Worker('worker.js?v=3');
     worker.onmessage = e => { if (game === g) receive(e); };
     worker.onerror = e => crash(e.message || '에뮬레이터를 불러오지 못했어요');
     send('start', { rom, name: g.name, save, port: pipe.port2 }, [pipe.port2, rom.buffer]);
@@ -458,7 +464,6 @@ function draw() {
   if (!frame) return;
   const { buf, gba } = frame;
   frame = null;
-  $('play').classList.toggle('gba', !!gba);
   const w = gba ? 240 : 256, h = gba ? 160 : 192, count = gba ? 1 : 2;
   for (let i = 0; i < count; i++) {
     const c = contexts[i].canvas;
@@ -536,7 +541,7 @@ $('menu').onclick = async () => {
     label,
     themes,
     { text: '버튼 위치 바꾸기', run: startEdit },
-    toggle('화면 배치', 'layout', [['stack', '위아래'], ['side', '나란히'], ['touch', '아래 화면 크게']], pref('layout', 'stack')),
+    !isGba(g) && toggle('화면 배치', 'layout', [['stack', '위아래'], ['side', '나란히'], ['touch', '아래 화면 크게']], pref('layout', 'stack')),
     toggle('화면 느낌', 'sharp', [[true, '선명하게'], [false, '부드럽게']], pref('sharp', true)),
     toggle('화면 버튼', 'pad', [[true, '보이기'], [false, '숨기기 (게임패드용)']], pref('pad', true)),
     { text: '세이브 내보내기', run: () => exportSave(g) },

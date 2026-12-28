@@ -195,11 +195,41 @@ uint32_t *Spu::getSamples(int count) {
     return out;
 }
 
+Spu *Spu::getMirror() {
+    // Writes to the real channels also go to the ones used in fast-forward
+    return (this == &core->spu) ? core->gbaPlayer.mirror() : nullptr;
+}
+
 void Spu::runGbaSample() {
     // Push a dummy sample if disabled and schedule the next one
     core->schedule(GBA_SPU_SAMPLE, 512);
     if (!Settings::emulateAudio) return pushSample(0, 0);
 
+    int32_t sampleLeft, sampleRight;
+    mixGba(&sampleLeft, &sampleRight);
+    pushSample(sampleLeft, sampleRight);
+}
+
+void Spu::copyGba(const Spu &spu) {
+    // Take over everything that affects the GBA channels
+    gbaFrameSequencer = spu.gbaFrameSequencer;
+    gbaSweepTimer = spu.gbaSweepTimer;
+    gbaWaveDigit = spu.gbaWaveDigit;
+    gbaNoiseValue = spu.gbaNoiseValue;
+    memcpy(gbaSoundTimers, spu.gbaSoundTimers, sizeof(gbaSoundTimers));
+    memcpy(gbaEnvelopes, spu.gbaEnvelopes, sizeof(gbaEnvelopes));
+    memcpy(gbaEnvTimers, spu.gbaEnvTimers, sizeof(gbaEnvTimers));
+    memcpy(gbaWaveRam, spu.gbaWaveRam, sizeof(gbaWaveRam));
+    memcpy(gbaSoundCntL, spu.gbaSoundCntL, sizeof(gbaSoundCntL));
+    memcpy(gbaSoundCntH, spu.gbaSoundCntH, sizeof(gbaSoundCntH));
+    memcpy(gbaSoundCntX, spu.gbaSoundCntX, sizeof(gbaSoundCntX));
+    gbaMainSoundCntL = spu.gbaMainSoundCntL;
+    gbaMainSoundCntH = spu.gbaMainSoundCntH;
+    gbaMainSoundCntX = spu.gbaMainSoundCntX;
+    gbaSoundBias = spu.gbaSoundBias;
+}
+
+void Spu::mixGba(int32_t *left, int32_t *right) {
     // Generate an audio sample
     int32_t sampleLeft = 0, sampleRight = 0;
     if (gbaMainSoundCntX & BIT(7)) {
@@ -420,7 +450,8 @@ void Spu::runGbaSample() {
     // Apply sound bias and clipping, and expand samples to signed 16-bit
     sampleLeft = (std::max(0, std::min<int32_t>(0x3FF, sampleLeft + (gbaSoundBias & 0x3FF))) - 0x200) << 6;
     sampleRight = (std::max(0, std::min<int32_t>(0x3FF, sampleRight + (gbaSoundBias & 0x3FF))) - 0x200) << 6;
-    pushSample(sampleLeft, sampleRight);
+    *left = sampleLeft;
+    *right = sampleRight;
 }
 
 void Spu::runSample() {
@@ -772,6 +803,7 @@ void Spu::gbaFifoTimer(int timer) {
 }
 
 void Spu::writeGbaSoundCntL(int channel, uint8_t value) {
+    if (Spu *mirror = getMirror()) mirror->writeGbaSoundCntL(channel, value);
     // Write to one of the GBA SOUNDCNT_L registers
     if (!(gbaMainSoundCntX & BIT(7))) return;
     uint8_t mask = (channel == 0) ? 0x7F : 0xE0;
@@ -779,6 +811,7 @@ void Spu::writeGbaSoundCntL(int channel, uint8_t value) {
 }
 
 void Spu::writeGbaSoundCntH(int channel, uint16_t mask, uint16_t value) {
+    if (Spu *mirror = getMirror()) mirror->writeGbaSoundCntH(channel, mask, value);
     // Write to one of the GBA SOUNDCNT_H registers
     if (!(gbaMainSoundCntX & BIT(7))) return;
     switch (channel) {
@@ -789,6 +822,7 @@ void Spu::writeGbaSoundCntH(int channel, uint16_t mask, uint16_t value) {
 }
 
 void Spu::writeGbaSoundCntX(int channel, uint16_t mask, uint16_t value) {
+    if (Spu *mirror = getMirror()) mirror->writeGbaSoundCntX(channel, mask, value);
     // Write to one of the GBA SOUNDCNT_X registers
     if (!(gbaMainSoundCntX & BIT(7))) return;
     mask &= (channel == 3) ? 0x40FF : 0x47FF;
@@ -819,6 +853,7 @@ void Spu::writeGbaSoundCntX(int channel, uint16_t mask, uint16_t value) {
 }
 
 void Spu::writeGbaMainSoundCntL(uint16_t mask, uint16_t value) {
+    if (Spu *mirror = getMirror()) mirror->writeGbaMainSoundCntL(mask, value);
     // Write to the main GBA SOUNDCNT_L register
     if (!(gbaMainSoundCntX & BIT(7))) return;
     mask &= 0xFF77;
@@ -826,6 +861,7 @@ void Spu::writeGbaMainSoundCntL(uint16_t mask, uint16_t value) {
 }
 
 void Spu::writeGbaMainSoundCntH(uint16_t mask, uint16_t value) {
+    if (Spu *mirror = getMirror()) mirror->writeGbaMainSoundCntH(mask, value);
     // Write to the main GBA SOUNDCNT_H register
     mask &= 0x770F;
     gbaMainSoundCntH = (gbaMainSoundCntH & ~mask) | (value & mask);
@@ -844,6 +880,7 @@ void Spu::writeGbaMainSoundCntH(uint16_t mask, uint16_t value) {
 }
 
 void Spu::writeGbaMainSoundCntX(uint8_t value) {
+    if (Spu *mirror = getMirror()) mirror->writeGbaMainSoundCntX(value);
     // Write to the main GBA SOUNDCNT_X register
     gbaMainSoundCntX = (gbaMainSoundCntX & ~0x80) | (value & 0x80);
 
@@ -861,12 +898,14 @@ void Spu::writeGbaMainSoundCntX(uint8_t value) {
 }
 
 void Spu::writeGbaSoundBias(uint16_t mask, uint16_t value) {
+    if (Spu *mirror = getMirror()) mirror->writeGbaSoundBias(mask, value);
     // Write to the GBA SOUNDBIAS register
     mask &= 0xC3FE;
     gbaSoundBias = (gbaSoundBias & ~mask) | (value & mask);
 }
 
 void Spu::writeGbaWaveRam(int index, uint8_t value) {
+    if (Spu *mirror = getMirror()) mirror->writeGbaWaveRam(index, value);
     // Write to the currently inactive GBA wave RAM bank
     gbaWaveRam[!(gbaSoundCntL[1] & BIT(6))][index] = value;
 }

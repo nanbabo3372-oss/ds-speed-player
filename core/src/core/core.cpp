@@ -30,7 +30,7 @@ Core::Core(std::string ndsRom, std::string gbaRom, int id, int ndsRomFd, int gba
         gpu3DRenderer(this), hleArm7(this), hleBios { HleBios(this, 0, HleBios::swiTable9), HleBios(this, 1, HleBios::
         swiTable7), HleBios(this, 1, HleBios::swiTableGba) }, i2c(this), input(this), interpreter { Interpreter(
         this, 0), Interpreter(this, 1) }, ipc(this), memory(this), ndma { Ndma(this, 0), Ndma(this, 1) }, rtc(this),
-        saveStates(this), seqPlayer(this), sdMmc(this), spi(this), spu(this), timers { Timers(this, 0), Timers(this, 1) }, wifi(this) {
+        saveStates(this), seqPlayer(this), gbaPlayer(this), sdMmc(this), spi(this), spu(this), timers { Timers(this, 0), Timers(this, 1) }, wifi(this) {
     // Set DSi mode now and ignore changes to it later
     dsiMode = Settings::dsiMode;
     updateRun();
@@ -417,6 +417,12 @@ void Core::enterGbaMode() {
     interpreter[1].bios = &hleBios[2];
     interpreter[1].directBoot();
     memory.write<uint16_t>(1, 0x4000088, 0x200); // SOUNDBIAS
+
+    // The BIOS leaves both affine backgrounds unscaled, and some games rely on it
+    for (uint32_t bg = 0x4000020; bg <= 0x4000030; bg += 0x10) {
+        memory.write<uint16_t>(1, bg + 0, 0x100); // BGxPA
+        memory.write<uint16_t>(1, bg + 6, 0x100); // BGxPD
+    }
 }
 
 void Core::endFrame() {

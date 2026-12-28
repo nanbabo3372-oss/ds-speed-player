@@ -193,6 +193,13 @@ bool Memory::loadGbaBios() {
 
     // Prepare HLE BIOS with a special opcode for interrupt return
     gbaBios[3] = 0xFF;
+
+    // Games that read the BIOS get the last opcode it ran, so provide the ones that can be seen
+    static const uint32_t opcodes[][2] = { { 0xE4, 0xE129F000 }, { 0x190, 0xE3A02004 }, { 0x13C, 0xE25EF004 }, { 0x144, 0xE55EC002 } };
+    for (auto &opcode : opcodes)
+        for (int i = 0; i < 4; i++)
+            gbaBios[opcode[0] + i] = opcode[1] >> (i * 8);
+    gbaBiosAddr = 0xE4;
     return false;
 }
 
@@ -326,7 +333,8 @@ void Memory::updateMap7(uint32_t start, uint32_t end) {
                 break;
 
             case 0x6000000: // VRAM
-                read = write = &vramC[address & ((address & 0x10000) ? 0x17FFF : 0xFFFF)];
+                // Writes go through the fallback because single bytes behave differently
+                read = &vramC[address & ((address & 0x10000) ? 0x17FFF : 0xFFFF)];
                 break;
 
             case 0x8000000: case 0x9000000: case 0xA000000:
@@ -695,6 +703,7 @@ void Memory::updateVram() {
 
 template <typename T> T Memory::readFallback(bool arm7, uint32_t address) {
     // Align the address
+    const uint32_t unaligned = address;
     address &= ~(sizeof(T) - 1);
     uint8_t *data = nullptr;
 
@@ -736,7 +745,7 @@ template <typename T> T Memory::readFallback(bool arm7, uint32_t address) {
         switch (address & 0xFF000000) {
         case 0x0000000: // GBA BIOS (only readable when executing; otherwise returns last value)
             if (address < 0x4000)
-                data = &gbaBios[(core->interpreter[1].getPC() < 0x4000) ? (gbaBiosAddr = address) : gbaBiosAddr];
+                data = &gbaBios[(core->interpreter[1].getPC() < 0x4000) ? (gbaBiosAddr = address) : ((gbaBiosAddr & ~3) | (address & 3))];
             break;
 
         case 0x4000000: // I/O registers
@@ -762,8 +771,8 @@ template <typename T> T Memory::readFallback(bool arm7, uint32_t address) {
                 break;
             return (T)0xFFFFFFFF;
 
-        case 0xE000000: // SRAM
-            return core->cartridgeGba.sramRead(address);
+        case 0xE000000: case 0xF000000: // SRAM (with an 8-bit bus, so wider reads repeat the byte)
+            return (T)(core->cartridgeGba.sramRead(0xE000000 | (unaligned & 0xFFFF)) * 0x01010101);
         }
     }
     else { // ARM7
@@ -807,6 +816,7 @@ template <typename T> T Memory::readFallback(bool arm7, uint32_t address) {
 
 template <typename T> void Memory::writeFallback(bool arm7, uint32_t address, T value) {
     // Align the address
+    const uint32_t unaligned = address;
     address &= ~(sizeof(T) - 1);
     uint8_t *data = nullptr;
 
@@ -852,9 +862,26 @@ template <typename T> void Memory::writeFallback(bool arm7, uint32_t address, T 
 
         case 0x5000000: // Palettes
             data = &palette[address & 0x3FF];
+            if (sizeof(T) == 1 && !hleWrites) { // Bytes are written to both halves
+                data = &palette[address & 0x3FE];
+                data[0] = data[1] = value;
+                return;
+            }
+            break;
+
+        case 0x6000000: // VRAM
+            address &= (address & 0x10000) ? 0x17FFF : 0xFFFF;
+            if (sizeof(T) == 1 && !hleWrites) { // Bytes are written to both halves, but not to objects
+                if (address >= (((core->gpu2D[0].readDispCnt() & 0x7) > 2) ? 0x14000 : 0x10000)) return;
+                data = &vramC[address & ~1];
+                data[0] = data[1] = value;
+                return;
+            }
+            data = &vramC[address];
             break;
 
         case 0x7000000: // OAM
+            if (sizeof(T) == 1 && !hleWrites) return; // Bytes are ignored
             data = &oam[address & 0x3FF];
             break;
 
@@ -868,8 +895,8 @@ template <typename T> void Memory::writeFallback(bool arm7, uint32_t address, T 
                 return core->cartridgeGba.eepromWrite(value);
             break;
 
-        case 0xE000000: // SRAM
-            core->cartridgeGba.sramWrite(address, value);
+        case 0xE000000: case 0xF000000: // SRAM
+            core->cartridgeGba.sramWrite(0xE000000 | (unaligned & 0xFFFF), value >> ((unaligned & (sizeof(T) - 1)) * 8));
             return;
         }
     }

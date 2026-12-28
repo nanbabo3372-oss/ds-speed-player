@@ -51,6 +51,7 @@ public:
 
     void remapPc();
 
+    int hookReturn(); // Leave the current function, as if by BX LR
     bool isThumb() { return cpsr & BIT(5); }
     uint32_t getPC() { return registers.r[15]; }
     int handleHleIrq();

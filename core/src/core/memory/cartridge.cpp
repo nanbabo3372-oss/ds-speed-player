@@ -976,6 +976,9 @@ bool CartridgeGba::loadRom() {
     fclose(romFile);
     romFile = nullptr;
 
+    // Let music keep its normal speed in fast-forward; this uses the HLE BIOS
+    if (!core->realGbaBios) core->gbaPlayer.init(rom, romSize);
+
     // Calculate the mask for ROM mirroring
     if (romSize > 0xAC && rom[0xAC] == 'F') { // NES classic
         // NES classic ROMs are mirrored based on their size
@@ -1119,7 +1122,8 @@ void CartridgeGba::eepromWrite(uint8_t value) {
 }
 
 uint8_t CartridgeGba::sramRead(uint32_t address) {
-    if (saveSize == 0x8000 && address < 0xE008000) { // SRAM
+    if (saveSize == 0x8000) { // SRAM
+        address &= ~0x8000; // Mirror
         // Read a single byte because the data bus is only 8 bits
         return save[address - 0xE000000];
     }
@@ -1144,7 +1148,8 @@ uint8_t CartridgeGba::sramRead(uint32_t address) {
 }
 
 void CartridgeGba::sramWrite(uint32_t address, uint8_t value) {
-    if (saveSize == 0x8000 && address < 0xE008000) { // SRAM
+    if (saveSize == 0x8000) { // SRAM
+        address &= ~0x8000; // Mirror
         // Write a single byte because the data bus is only 8 bits
         mutex.lock();
         save[address - 0xE000000] = value;
@@ -1184,14 +1189,15 @@ void CartridgeGba::sramWrite(uint32_t address, uint8_t value) {
             if (flashCmd == 0x80) {
                 flashErase = true;
             }
-            else if (flashCmd != 0xAA) {
-                flashErase = false;
-            }
             else if (flashErase && flashCmd == 0x10) {
+                flashErase = false;
                 mutex.lock();
                 memset(save, 0xFF, saveSize * sizeof(uint8_t));
                 saveDirty = true;
                 mutex.unlock();
+            }
+            else if (flashCmd != 0xAA) {
+                flashErase = false;
             }
         }
     }

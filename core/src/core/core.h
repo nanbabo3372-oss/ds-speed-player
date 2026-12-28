@@ -38,6 +38,7 @@
 #include "hle/action_replay.h"
 #include "hle/dldi.h"
 #include "hle/hle_arm7.h"
+#include "hle/gba_player.h"
 #include "hle/hle_bios.h"
 #include "hle/seq_player.h"
 #include "io/aes.h"
@@ -121,6 +122,7 @@ public:
     bool arm7Hle = false;
     bool dsiMode = false;
     bool gbaMode = false;
+    bool realGbaBios;
 
     ActionReplay actionReplay;
     Aes aes;
@@ -145,6 +147,7 @@ public:
     Rtc rtc;
     SaveStates saveStates;
     SeqPlayer seqPlayer;
+    GbaPlayer gbaPlayer;
     SdMmc sdMmc;
     Spi spi;
     Spu spu;
@@ -169,7 +172,7 @@ public:
     void endFrame();
 
 private:
-    bool realGbaBios;
+
     void (*runFunc)(Core&) = &Interpreter::runCoreNds;
     std::chrono::steady_clock::time_point lastFpsTime;
     int fpsCount = 0;

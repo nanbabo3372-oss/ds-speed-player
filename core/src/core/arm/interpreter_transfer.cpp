@@ -1390,6 +1390,14 @@ int Interpreter::strSpT(uint16_t opcode) { // STR Rd,[SP,#i]
 }
 
 int Interpreter::ldmiaT(uint16_t opcode) { // LDMIA Rb!,<Rlist>
+    if (arm7 && !(opcode & 0xFF)) { // An empty list loads the PC and moves by 0x40
+        uint32_t *op0 = registers[(opcode >> 8) & 0x7];
+        *registers[15] = read<uint32_t>(*op0);
+        *op0 += 0x40;
+        flushPipeline();
+        return 5;
+    }
+
     // Block load, post-increment with writeback (THUMB)
     uint8_t m = bitCount[opcode & 0xFF];
     uint32_t *op0 = registers[(opcode >> 8) & 0x7];
@@ -1403,6 +1411,13 @@ int Interpreter::ldmiaT(uint16_t opcode) { // LDMIA Rb!,<Rlist>
 }
 
 int Interpreter::stmiaT(uint16_t opcode) { // STMIA Rb!,<Rlist>
+    if (arm7 && !(opcode & 0xFF)) { // An empty list stores the PC and moves by 0x40
+        uint32_t *op0 = registers[(opcode >> 8) & 0x7];
+        write<uint32_t>(*op0, *registers[15] + 2);
+        *op0 += 0x40;
+        return 2;
+    }
+
     // Store the writeback value if it's not the first listed register on ARM7
     uint8_t m = bitCount[opcode & 0xFF];
     uint8_t op0 = (opcode >> 8) & 0x7;

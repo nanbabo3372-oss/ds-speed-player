@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>DS 배속 플레이어</title>
-<meta name="claude:search" content="아이패드 브라우저에서 돌아가는 닌텐도 DS 에뮬레이터. 파일 앱에서 고른 게임이 첫 화면에 모이고, 2·3·4배속으로 돌려도 배경음악은 원래 속도로 들린다. 상태 저장 칸 3개, 옮길 수 있는 버튼과 조이스틱, 화이트와 블랙 테마가 있다. Nintendo DS emulator with fast-forward and normal-speed music.">
+<meta name="claude:search" content="아이패드 브라우저에서 돌아가는 닌텐도 DS와 게임보이 어드밴스(GBA) 에뮬레이터. 파일 앱에서 고른 게임이 첫 화면에 모이고, 2·3·4배속으로 돌려도 배경음악은 원래 속도로 들린다. 상태 저장 칸 3개, 옮길 수 있는 버튼과 조이스틱, 화이트와 블랙 테마가 있다. Nintendo DS and Game Boy Advance (GBA) emulator with fast-forward and normal-speed music.">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
@@ -11,7 +11,7 @@
 <meta name="apple-mobile-web-app-title" content="DS 배속">
 <link rel="manifest" href="manifest.json">
 <link rel="apple-touch-icon" href="icon.png">
-<link rel="stylesheet" href="style.css?v=2">
+<link rel="stylesheet" href="style.css?v=3">
 </head>
 <body>
 <main id="home">
@@ -22,7 +22,7 @@
   </header>
   <input type="search" id="search" placeholder="게임 찾기" aria-label="게임 찾기" hidden>
   <section id="games" aria-label="내 게임"></section>
-  <p id="empty">아이패드 파일 앱에 있는 <b>.nds</b> 게임을 골라 넣어 주세요. 여러 개를 한 번에 골라도 돼요.</p>
+  <p id="empty">아이패드 파일 앱에 있는 <b>.nds</b>나 <b>.gba</b> 게임을 골라 넣어 주세요. 여러 개를 한 번에 골라도 돼요.</p>
   <div id="adds"><button id="add" class="main">파일에서 게임 고르기</button><button id="folder" class="main plain">폴더째 넣기</button></div>
   <p class="note" id="install" hidden>사파리 공유 버튼에서 <b>홈 화면에 추가</b>를 누르고, 홈 화면에 생긴 앱으로 열어 주세요. 주소창 없이 꽉 찬 화면으로 켜지고 게임 목록도 계속 남아요. 게임은 그 앱 안에서 넣어 주세요.</p>
   <p class="note" id="nostore" hidden>이 브라우저가 저장을 막고 있어서, 닫으면 게임 목록과 세이브가 사라져요.</p>
@@ -60,7 +60,7 @@
   <div id="right" class="pad">
     <b class="btn shoulder" data-move="R 버튼" data-key="8">R</b>
     <div id="abxy" data-move="ABXY 버튼">
-      <b class="btn" data-key="10">X</b><b class="btn" data-key="11">Y</b><b class="btn" data-key="0">A</b><b class="btn" data-key="1">B</b>
+      <b class="btn ds" data-key="10">X</b><b class="btn ds" data-key="11">Y</b><b class="btn" data-key="0">A</b><b class="btn" data-key="1">B</b>
     </div>
     <b class="btn pill" data-move="START 버튼" data-key="3">START</b>
   </div>
@@ -74,6 +74,6 @@
 <input type="file" id="file" hidden>
 <input type="file" id="files" multiple hidden>
 <input type="file" id="dir" webkitdirectory hidden>
-<script src="app.js?v=2"></script>
+<script src="app.js?v=3"></script>
 </body>
 </html>

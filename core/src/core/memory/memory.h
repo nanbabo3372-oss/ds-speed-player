@@ -93,9 +93,11 @@ public:
     void writeMbk7(bool arm7, uint32_t mask, uint32_t value);
     void writeMbk8(bool arm7, uint32_t mask, uint32_t value);
 
+    uint32_t gbaBiosAddr = 0; // Where the last opcode from the GBA BIOS was
+    bool hleWrites = false; // HLE BIOS functions write single bytes where the real ones combine them
+
 private:
     Core *core;
-    uint32_t gbaBiosAddr = 0;
 
     uint8_t bios9[0x10000] = {}; // 64KB ARM9 BIOS
     uint8_t bios7[0x10000] = {}; // 64KB ARM7 BIOS

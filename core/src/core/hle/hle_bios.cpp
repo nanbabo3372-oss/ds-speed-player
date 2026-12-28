@@ -79,7 +79,17 @@ int HleBios::execute(uint8_t vector, uint32_t **registers) {
         // Use the comment from the SWI opcode to lookup what function to execute
         uint32_t address = *registers[15] - (core->interpreter[arm7].isThumb() ? 4 : 6);
         uint8_t comment = core->memory.read<uint8_t>(arm7, address);
-        return (this->*swiTable[std::min<uint8_t>(comment, 0x20)])(registers);
+        if (comment >= GbaPlayer::SWI_MAIN && comment <= GbaPlayer::SWI_VSYNC && swiTable == swiTableGba)
+            return core->gbaPlayer.hook(comment, registers);
+        if (swiTable != swiTableGba)
+            return (this->*swiTable[std::min<uint8_t>(comment, 0x20)])(registers);
+
+        // Run a GBA function, and leave the opcode after it as the last one read from the BIOS
+        core->memory.hleWrites = true;
+        int cycles = (this->*swiTable[std::min<uint8_t>(comment, 0x20)])(registers);
+        core->memory.hleWrites = false;
+        core->memory.gbaBiosAddr = 0x190;
+        return cycles;
     }
 
     case 0x18: // IRQ
