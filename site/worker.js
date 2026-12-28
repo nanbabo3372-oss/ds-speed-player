@@ -124,6 +124,7 @@ const handlers = {
   key({ key, down }) { m?._emu_key(key, down); },
   touch({ x, y, down }) { m?._emu_touch(x, y, down); },
   recycle({ buf }) { if (spare.length < 3) spare.push(buf); },
+  audio({ port }) { audioPort = port; }, // The page had to set up its sound again
   pause, resume,
   saveState({ id }) {
     const data = m._emu_save_state() && read(STATE);

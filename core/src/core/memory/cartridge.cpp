@@ -991,7 +991,9 @@ bool CartridgeGba::loadRom() {
     }
 
     // Detect if the cart has an RTC by searching for the relevant string
-    if (findString("SIIRTC_V"))
+    // Fan games made from FireRed or LeafGreen can also use it, but don't have the string; those games never touch it
+    std::string code(romSize > 0xB0 ? (char*)&rom[0xAC] : "", romSize > 0xB0 ? 3 : 0);
+    if (findString("SIIRTC_V") || code == "BPR" || code == "BPG")
         core->rtc.enableGpRtc();
 
     // Update the memory maps at the GBA ROM locations

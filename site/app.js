@@ -367,7 +367,10 @@ async function startAudio(port) {
   if (!audio) {
     audio = new (window.AudioContext || window.webkitAudioContext)({ latencyHint: 'interactive' });
     audio.resume();
-    await audio.audioWorklet.addModule('audio.js');
+    const made = audio;
+    try { await made.audioWorklet.addModule('audio.js'); }
+    catch (e) { if (audio === made) audio = null; made.close().catch(() => {}); throw e; }
+    if (audio !== made) throw new Error('replaced');
     volume = audio.createGain();
     volume.gain.value = pref('volume', 1);
     volume.connect(audio.destination);
@@ -379,7 +382,29 @@ async function startAudio(port) {
   return node;
 }
 
-let audioNode;
+let audioNode, healing = 0;
+// iOS can stop the sound for good after a call, a video or another app, sometimes while still
+// claiming to play. A tap may turn it back on, so check on each one, and start over if that fails.
+function healAudio() {
+  if (!game || !worker || document.hidden || editing || $('sheet').open || Date.now() - healing < 2000) return;
+  healing = Date.now();
+  if (audio && audio.state !== 'running') audio.resume().catch(() => {});
+  const checked = audio, time = audio?.currentTime;
+  setTimeout(() => {
+    if (checked && (audio !== checked || checked.currentTime !== time) || !game || document.hidden) return;
+    broken = true;
+  }, 700);
+  if (!broken) return;
+  broken = false;
+  audioNode?.disconnect();
+  audio?.close().catch(() => {});
+  audio = null;
+  const pipe = new MessageChannel();
+  send('audio', { port: pipe.port2 }, [pipe.port2]);
+  startAudio(pipe.port1).then(n => audioNode = n).catch(() => { broken = true; });
+}
+let broken = false;
+for (const type of ['touchend', 'click', 'keydown']) on(document, type, healAudio, { capture: true, passive: true });
 async function play(g, fromCloud) {
   if (game) return;
   game = g;
@@ -421,7 +446,7 @@ async function play(g, fromCloud) {
         { text: '파일 고르기', run: () => $('add').click() }, { text: '닫기' }]);
     }
     if (game !== g) return;
-    worker = new Worker('worker.js?v=3');
+    worker = new Worker('worker.js?v=4');
     worker.onmessage = e => { if (game === g) receive(e); };
     worker.onerror = e => crash(e.message || '에뮬레이터를 불러오지 못했어요');
     send('start', { rom, name: g.name, save, port: pipe.port2 }, [pipe.port2, rom.buffer]);

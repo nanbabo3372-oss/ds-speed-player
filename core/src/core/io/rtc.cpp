@@ -100,7 +100,8 @@ void Rtc::updateDateTime() {
         time->tm_hour %= 12;
 
     // Save to the date and time registers in BCD format
-    // Index 3 contains the day of the week, but most things don't care
+    // Index 3 contains the day of the week, starting from Sunday
+    if (core->gbaMode) dateTime[3] = time->tm_wday;
     dateTime[0] = ((time->tm_year / 10) << 4) | (time->tm_year % 10);
     dateTime[1] = ((time->tm_mon / 10) << 4) | (time->tm_mon % 10);
     dateTime[2] = ((time->tm_mday / 10) << 4) | (time->tm_mday % 10);
