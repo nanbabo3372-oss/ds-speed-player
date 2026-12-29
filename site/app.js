@@ -401,11 +401,14 @@ function patchGame(g) {
   pickFile(async f => {
     toast('패치하는 중…', true);
     try {
-      const patch = new Uint8Array(await f.arrayBuffer()), id = `${g.id}-p${crc32(patch).toString(16)}`;
+      // A newer patch on a patched game starts over from the original, and goes on with this game's save
+      const patch = new Uint8Array(await f.arrayBuffer()), first = g.id.replace(/-p[0-9a-f]{1,8}$/, '');
+      const base = first === g.id ? g : await get('games', first), id = `${first}-p${crc32(patch.subarray(0, -4)).toString(16)}`; // A BPS file ends in its own checksum, which would make every number the same
+      if (!base) throw new PatchError('원본 게임이 목록에 있어야 해요. 원본을 다시 넣어 주세요');
       if ((await get('games', id))?.chunks) return toast('이 패치를 적용한 게임이 이미 있어요');
-      const rom = await loadRom(g).catch(() => { throw new PatchError('게임 파일을 읽지 못했어요'); });
+      const rom = await loadRom(base).catch(() => { throw new PatchError('게임 파일을 읽지 못했어요'); });
       const out = applyPatch(rom, patch);
-      const made = { ...g, id, title: `${g.title} (${f.name.replace(/\.\w+$/, '')})`, size: out.length, played: Date.now() };
+      const made = { ...base, id, title: `${base.title} (${f.name.replace(/\.\w+$/, '')})`, size: out.length, played: Date.now() };
       delete made.blob;
       const save = await get('saves', g.id), had = await get('saves', id);
       made.chunks = await storeRom(id, new Blob([out]));
